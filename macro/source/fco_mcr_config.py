@@ -84,6 +84,7 @@ class MacroState:
         self.current_rank = None
         self.live_my_score = None
         self.live_opp_score = None
+        self.live_match_time = None
 
     def reset_daily_stats(self):
         """자정 갱신 시 전적 초기화"""

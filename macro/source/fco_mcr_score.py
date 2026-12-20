@@ -4,6 +4,7 @@ import numpy as np
 from datetime import datetime
 import sys
 import os
+import re
 
 def get_live_score():
     """인게임 실시간 스코어를 이미지 매칭으로 판독하여 (내 점수, 상대 점수) 튜플을 반환합니다."""
@@ -23,6 +24,33 @@ def get_live_score():
             return None
 
         return int(my_score_str), int(opp_score_str)
+    except Exception:
+        return None
+
+
+def read_match_time(region=None):
+    """인게임 경기 시간 영역을 OCR로 읽어 '45:12' 같은 문자열을 반환합니다."""
+    try:
+        target_region = region or config.IN_GAME_TIME_AREA
+        img = pyautogui.screenshot(region=target_region)
+        gray = cv2.cvtColor(np.array(img), cv2.COLOR_RGB2GRAY)
+        gray = cv2.resize(gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        raw = pytesseract.image_to_string(
+            binary,
+            config="--psm 7 --oem 3 -c tessedit_char_whitelist=0123456789:+'",
+        ).strip()
+        if not raw:
+            return None
+
+        m = re.search(r"(\d{1,3}:\d{2}(?:\+\d{1,2})?)", raw)
+        if m:
+            return m.group(1)
+        m_min = re.search(r"(\d{1,3})'", raw)
+        if m_min:
+            return f"{m_min.group(1)}'"
+        return None
     except Exception:
         return None
 

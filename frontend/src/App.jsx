@@ -64,14 +64,29 @@ export default function App() {
       .finally(() => setAuthChecking(false));
   }, []);
 
-  const loadAll = useCallback(async (targetNick) => {
+  const loadDashboard = useCallback(async (targetNick) => {
     if (!targetNick) return;
     try {
-      const [dash, stats] = await Promise.all([
-        api.getDashboard(targetNick),
-        api.getStatistics(targetNick),
-      ]);
+      const dash = await api.getDashboard(targetNick);
       setDashboard(dash);
+      setError('');
+    } catch (e) {
+      if (e.status === 401 || e.status === 403) {
+        setToken('');
+        setUser(null);
+        setDashboard(null);
+        setStatistics(null);
+        setAuthError(e.message);
+        return;
+      }
+      setError(`서버 연결 실패: ${e.message}`);
+    }
+  }, []);
+
+  const loadStatistics = useCallback(async (targetNick) => {
+    if (!targetNick) return;
+    try {
+      const stats = await api.getStatistics(targetNick);
       setStatistics(stats);
       setError('');
     } catch (e) {
@@ -87,12 +102,33 @@ export default function App() {
     }
   }, []);
 
+  const loadActiveTab = useCallback(
+    async (targetNick) => {
+      if (activeTab === 'dashboard') {
+        await loadDashboard(targetNick);
+      } else if (activeTab === 'stats') {
+        await loadStatistics(targetNick);
+      }
+    },
+    [activeTab, loadDashboard, loadStatistics]
+  );
+
+  // Fetch once on tab/nickname change; poll ONLY on dashboard tab when tab is visible
   useEffect(() => {
     if (!user || !nickname) return;
-    loadAll(nickname);
-    const timer = setInterval(() => loadAll(nickname), 10000);
-    return () => clearInterval(timer);
-  }, [user, nickname, loadAll]);
+    if (activeTab === 'dashboard') {
+      loadDashboard(nickname);
+      const timer = setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          loadDashboard(nickname);
+        }
+      }, 10000);
+      return () => clearInterval(timer);
+    }
+    if (activeTab === 'stats') {
+      loadStatistics(nickname);
+    }
+  }, [user, nickname, activeTab, loadDashboard, loadStatistics]);
 
   async function handleAuthSubmit(e) {
     e.preventDefault();
@@ -383,7 +419,7 @@ export default function App() {
             type="button"
             className="btn-tiny"
             style={{ padding: '6px 12px', fontSize: 11 }}
-            onClick={() => loadAll(nickname)}
+            onClick={() => loadActiveTab(nickname)}
           >
             새로고침
           </button>

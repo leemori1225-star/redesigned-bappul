@@ -1,6 +1,6 @@
 import pyautogui, pydirectinput, time, random, requests, subprocess, cv2, psutil, pytesseract, traceback
 from datetime import datetime
-from fco_mcr_score import get_live_score, is_check_score, recognize_score, capture_unrecognized_images
+from fco_mcr_score import get_live_score, is_check_score, read_match_time, recognize_score, capture_unrecognized_images
 from fco_mcr_common import find_image
 import fco_mcr_config as config
 import fco_mcr_api as api
@@ -436,6 +436,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
     check_score = None
     change_succes = None
     last_live_score_check = 0.0
+    last_time_ocr_check = 0.0
 
     while config.state.is_running:
         try:
@@ -451,6 +452,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 current_rank=config.state.current_rank,
                 live_my_score=config.state.live_my_score,
                 live_opp_score=config.state.live_opp_score,
+                match_time_text=config.state.live_match_time,
                 force=False,
             )
 
@@ -471,9 +473,10 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 #log_debug("로비 인식 성공")
                 check_score = change_succes = None
                 config.state.tactics_changed = False
-                if config.state.live_my_score is not None or config.state.live_opp_score is not None:
+                if config.state.live_my_score is not None or config.state.live_opp_score is not None or config.state.live_match_time is not None:
                     config.state.live_my_score = None
                     config.state.live_opp_score = None
+                    config.state.live_match_time = None
                     api.report_live_status(
                         running=config.state.is_active,
                         status_text="● 로비 대기",
@@ -489,15 +492,22 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 time.sleep(random.uniform(*config.DELAY_SHORT))
                 continue # 로비 작업 후 루프 처음으로
 
-            # 3. 인게임 실시간 스코어 판독 (웹 LIVE 전송 + 전술 변경 감지)
+            # 3. 인게임 실시간 스코어 및 경기 시간 판독 (웹 LIVE 전송 + 전술 변경 감지)
             now_ts = time.time()
             if (now_ts - last_live_score_check) >= 2.0:
                 last_live_score_check = now_ts
                 live_scores = get_live_score()
                 if live_scores is not None:
                     my_live, opp_live = live_scores
+                    time_changed = False
+                    if (now_ts - last_time_ocr_check) >= 5.0:
+                        last_time_ocr_check = now_ts
+                        match_time = read_match_time()
+                        if match_time and match_time != config.state.live_match_time:
+                            config.state.live_match_time = match_time
+                            time_changed = True
                     prev_pair = (config.state.live_my_score, config.state.live_opp_score)
-                    if prev_pair != (my_live, opp_live):
+                    if prev_pair != (my_live, opp_live) or time_changed:
                         config.state.live_my_score = my_live
                         config.state.live_opp_score = opp_live
                         api.report_live_status(
@@ -508,6 +518,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             current_rank=config.state.current_rank,
                             live_my_score=my_live,
                             live_opp_score=opp_live,
+                            match_time_text=config.state.live_match_time,
                             force=True,
                         )
                     if push_active['use_tactics'].get() and check_score is None:
@@ -533,6 +544,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 #log_debug("경기 종료 인식 성공")
                 config.state.live_my_score = None
                 config.state.live_opp_score = None
+                config.state.live_match_time = None
                 api.report_live_status(
                     running=config.state.is_active,
                     status_text="● 경기 종료 - 결과 기록 중",
