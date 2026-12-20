@@ -122,6 +122,8 @@ public class StatsService {
         if (req.currentTier() != null && !isPlaceholderTier(req.currentTier())) {
             live.setCurrentTier(TierRankUtil.normalizeTier(req.currentTier()));
         }
+        Integer prevLivePoint = live.getCurrentPoint();
+        Integer prevLiveRank = live.getCurrentRank();
         if (req.currentPoint() != null) live.setCurrentPoint(req.currentPoint());
         if (req.currentRank() != null) live.setCurrentRank(req.currentRank());
         if (Boolean.TRUE.equals(req.clearLiveMatch())) {
@@ -146,7 +148,51 @@ public class StatsService {
         live.setLastUpdatedAt(now);
         live.setLastHeartbeatAt(now);
 
+        // When returning to lobby with a freshly OCR'd point/rank, sync the just-finished match
+        // so its pointAfter/rankAfter and deltas reflect post-match values instead of lagging by 1 game.
+        boolean pointChanged = req.currentPoint() != null && !Objects.equals(prevLivePoint, req.currentPoint());
+        boolean rankChanged = req.currentRank() != null && !Objects.equals(prevLiveRank, req.currentRank());
+        if (pointChanged || rankChanged) {
+            syncLatestMatchWithLobbySnapshot(nickname, req.currentPoint(), req.currentRank(), now);
+        }
+
         return toLiveDto(liveRepo.save(live));
+    }
+
+    private void syncLatestMatchWithLobbySnapshot(String nickname, Integer newPoint, Integer newRank, LocalDateTime now) {
+        List<MatchRecord> top2 = matchRepo.findTop2ByNicknameOrderByPlayedAtDesc(nickname);
+        if (top2.isEmpty()) return;
+
+        MatchRecord latest = top2.get(0);
+        if (!latest.getMatchDate().equals(now.toLocalDate())) return;
+        long minutesSinceMatch = Duration.between(latest.getPlayedAt(), now).toMinutes();
+        if (minutesSinceMatch < 0 || minutesSinceMatch > 20) return;
+
+        MatchRecord prev = top2.size() > 1 ? top2.get(1) : null;
+        boolean modified = false;
+
+        if (newPoint != null && newPoint > 0 && !Objects.equals(latest.getPointAfter(), newPoint)) {
+            Integer refPoint = prev != null ? prev.getPointAfter() : latest.getPointAfter();
+            if (refPoint == null || Math.abs(newPoint - refPoint) <= 200) {
+                latest.setPointAfter(newPoint);
+                if (prev != null && prev.getPointAfter() != null) {
+                    latest.setPointDelta(newPoint - prev.getPointAfter());
+                }
+                modified = true;
+            }
+        }
+
+        if (newRank != null && newRank > 0 && !Objects.equals(latest.getRankAfter(), newRank)) {
+            latest.setRankAfter(newRank);
+            if (prev != null && prev.getRankAfter() != null) {
+                latest.setRankDelta(prev.getRankAfter() - newRank);
+            }
+            modified = true;
+        }
+
+        if (modified) {
+            matchRepo.save(latest);
+        }
     }
 
     @Transactional(readOnly = true)
@@ -189,13 +235,22 @@ public class StatsService {
             }
         }
 
-        // Fall back to live status for high/low when no matches today
-        if (highTier == null) highTier = liveDto.currentTier();
-        if (lowTier == null) lowTier = liveDto.currentTier();
-        if (highPoint == null) highPoint = liveDto.currentPoint();
-        if (lowPoint == null) lowPoint = liveDto.currentPoint();
-        if (highRank == null) highRank = liveDto.currentRank();
-        if (lowRank == null) lowRank = liveDto.currentRank();
+        // Always include today's live lobby snapshot in high/low calculations
+        boolean liveIsToday = liveDto.lastUpdatedAt() != null && liveDto.lastUpdatedAt().toLocalDate().equals(today);
+        if (liveIsToday || todayMatches.isEmpty()) {
+            if (liveDto.currentTier() != null && !isPlaceholderTier(liveDto.currentTier())) {
+                highTier = TierRankUtil.higherTier(highTier, liveDto.currentTier());
+                lowTier = TierRankUtil.lowerTier(lowTier, liveDto.currentTier());
+            }
+            if (liveDto.currentPoint() != null) {
+                highPoint = highPoint == null ? liveDto.currentPoint() : Math.max(highPoint, liveDto.currentPoint());
+                lowPoint = lowPoint == null ? liveDto.currentPoint() : Math.min(lowPoint, liveDto.currentPoint());
+            }
+            if (liveDto.currentRank() != null) {
+                highRank = highRank == null ? liveDto.currentRank() : Math.min(highRank, liveDto.currentRank());
+                lowRank = lowRank == null ? liveDto.currentRank() : Math.max(lowRank, liveDto.currentRank());
+            }
+        }
 
         // Compute max win/loss streaks today (chronological order)
         int maxWinStreak = 0, maxLossStreak = 0, curW = 0, curL = 0;

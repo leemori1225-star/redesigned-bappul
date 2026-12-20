@@ -13,6 +13,8 @@ public interface MatchRecordRepository extends JpaRepository<MatchRecord, Long> 
 
     Optional<MatchRecord> findTopByNicknameOrderByPlayedAtDesc(String nickname);
 
+    List<MatchRecord> findTop2ByNicknameOrderByPlayedAtDesc(String nickname);
+
     List<MatchRecord> findByNicknameAndMatchDateOrderByPlayedAtDesc(String nickname, LocalDate matchDate);
 
     List<MatchRecord> findByNicknameAndMatchDateBetweenOrderByPlayedAtDesc(String nickname, LocalDate start, LocalDate end);
