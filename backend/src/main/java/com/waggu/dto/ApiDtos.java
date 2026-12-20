@@ -228,6 +228,9 @@ public final class ApiDtos {
             LocalDateTime ackedAt
     ) {}
 
+    public record ResetPasswordRequest(String newPassword) {}
+    public record ResetPasswordResponse(Long userId, String username, String nickname, String temporaryPassword) {}
+
     public record AdminUserRowDto(
             Long id,
             String username,

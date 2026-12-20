@@ -40,6 +40,8 @@ export default function App() {
   const [showAdminModal, setShowAdminModal] = useState(false);
   const [adminUsers, setAdminUsers] = useState([]);
   const [adminError, setAdminError] = useState('');
+  const [resetResult, setResetResult] = useState(null);
+  const [copiedTempPw, setCopiedTempPw] = useState(false);
 
   const [showMyKeyModal, setShowMyKeyModal] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
@@ -204,8 +206,33 @@ export default function App() {
   }
 
   async function openAdmin() {
+    setResetResult(null);
+    setCopiedTempPw(false);
     setShowAdminModal(true);
     await loadAdminUsers();
+  }
+
+  async function handleResetPassword(targetUser) {
+    const ok = window.confirm(
+      `'${targetUser.nickname}' (${targetUser.username}) 계정의 비밀번호를 임시 비밀번호로 초기화할까요?\n기존 로그인 세션도 함께 만료됩니다.`
+    );
+    if (!ok) return;
+    setAdminError('');
+    setCopiedTempPw(false);
+    try {
+      const res = await api.resetUserPassword(targetUser.id);
+      setResetResult(res);
+    } catch (err) {
+      setAdminError(err.message);
+    }
+  }
+
+  function copyTempPassword() {
+    if (!resetResult?.temporaryPassword) return;
+    navigator.clipboard?.writeText(resetResult.temporaryPassword).then(() => {
+      setCopiedTempPw(true);
+      setTimeout(() => setCopiedTempPw(false), 1800);
+    });
   }
 
   async function handleApproval(id, status) {
@@ -520,6 +547,18 @@ export default function App() {
               </button>
             </div>
             {adminError && <div className="error-box">{adminError}</div>}
+            {resetResult && (
+              <div className="toast" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                <div>
+                  <strong>{resetResult.nickname} ({resetResult.username})</strong> 임시 비밀번호:{' '}
+                  <code style={{ fontWeight: 900, fontSize: 13 }}>{resetResult.temporaryPassword}</code>
+                  <div className="card-subtitle">이 창을 닫으면 다시 확인할 수 없으니 바로 복사해 전달하세요.</div>
+                </div>
+                <button type="button" className="btn-tiny approve" onClick={copyTempPassword}>
+                  {copiedTempPw ? '복사됨!' : '비밀번호 복사'}
+                </button>
+              </div>
+            )}
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
@@ -579,6 +618,13 @@ export default function App() {
                             onClick={() => rotateKey(u.id)}
                           >
                             키 재발급
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-tiny reject"
+                            onClick={() => handleResetPassword(u)}
+                          >
+                            비번 초기화
                           </button>
                         </div>
                       </td>

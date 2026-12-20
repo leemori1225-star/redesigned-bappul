@@ -80,6 +80,11 @@ export const api = {
   me: () => request('/api/auth/me'),
   adminUsers: () => request('/api/admin/users'),
   rotateUserKey: (id) => request(`/api/admin/users/${id}/rotate-key`, { method: 'POST' }),
+  resetUserPassword: (id, newPassword) =>
+    request(`/api/admin/users/${id}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify(newPassword ? { newPassword } : {}),
+    }),
   updateUserApproval: (id, status) =>
     request(`/api/admin/users/${id}/approval`, {
       method: 'PATCH',

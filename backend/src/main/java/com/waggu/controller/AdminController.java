@@ -1,16 +1,19 @@
 package com.waggu.controller;
 
+import com.waggu.config.PasswordUtil;
 import com.waggu.dto.ApiDtos;
 import com.waggu.entity.PlayerLiveStatus;
 import com.waggu.entity.UserAccount;
 import com.waggu.repository.PlayerLiveStatusRepository;
 import com.waggu.repository.UserAccountRepository;
+import com.waggu.repository.UserSessionRepository;
 import com.waggu.service.AuthService;
 import org.springframework.http.HttpStatus;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -22,15 +25,21 @@ import java.util.stream.Collectors;
 @RequestMapping("/api/admin")
 public class AdminController {
 
+    private static final String TEMP_PW_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+
     private final AuthService authService;
     private final UserAccountRepository userRepo;
+    private final UserSessionRepository sessionRepo;
     private final PlayerLiveStatusRepository liveRepo;
 
     public AdminController(AuthService authService,
                            UserAccountRepository userRepo,
+                           UserSessionRepository sessionRepo,
                            PlayerLiveStatusRepository liveRepo) {
         this.authService = authService;
         this.userRepo = userRepo;
+        this.sessionRepo = sessionRepo;
         this.liveRepo = liveRepo;
     }
 
@@ -74,6 +83,42 @@ public class AdminController {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "사용자를 찾을 수 없습니다."));
         u.setApiKey("wk_" + UUID.randomUUID().toString().replace("-", ""));
         return authService.toDto(userRepo.save(u));
+    }
+
+    @PostMapping("/users/{id}/reset-password")
+    @Transactional
+    public ApiDtos.ResetPasswordResponse resetPassword(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable Long id,
+            @RequestBody(required = false) ApiDtos.ResetPasswordRequest request
+    ) {
+        authService.requireAdmin(auth);
+        UserAccount u = userRepo.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "사용자를 찾을 수 없습니다."));
+
+        String tempPw;
+        if (request != null && request.newPassword() != null && !request.newPassword().isBlank()) {
+            tempPw = request.newPassword().trim();
+            if (tempPw.length() < 4) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "새 비밀번호는 4자 이상이어야 합니다.");
+            }
+        } else {
+            tempPw = generateTemporaryPassword();
+        }
+
+        u.setPasswordHash(PasswordUtil.hash(tempPw));
+        userRepo.save(u);
+        sessionRepo.deleteByUser_Id(u.getId());
+
+        return new ApiDtos.ResetPasswordResponse(u.getId(), u.getUsername(), u.getNickname(), tempPw);
+    }
+
+    private String generateTemporaryPassword() {
+        StringBuilder sb = new StringBuilder("wg-");
+        for (int i = 0; i < 8; i++) {
+            sb.append(TEMP_PW_CHARS.charAt(SECURE_RANDOM.nextInt(TEMP_PW_CHARS.length())));
+        }
+        return sb.toString();
     }
 
     @PatchMapping("/users/{id}/approval")

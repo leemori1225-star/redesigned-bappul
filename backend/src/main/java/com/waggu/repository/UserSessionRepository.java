@@ -8,4 +8,5 @@ import java.util.Optional;
 public interface UserSessionRepository extends JpaRepository<UserSession, String> {
     Optional<UserSession> findByTokenAndExpiresAtAfter(String token, LocalDateTime now);
     void deleteByExpiresAtBefore(LocalDateTime now);
+    void deleteByUser_Id(Long userId);
 }
