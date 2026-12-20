@@ -1,0 +1,121 @@
+import time
+import json
+import os
+from datetime import datetime
+
+# --- [1. 매직 넘버 및 문자열 중앙화 (Constants)] ---
+DEBUG_MODE = True
+TESSERACT_PATH = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+CONFIG_FILE = "fco_settings.json"
+
+# 타이머 및 딜레이 설정
+DELAY_SHORT = (0.1, 0.3)
+DELAY_LONG = (1.0, 1.3)
+DELAY_MIDDLE = (0.5, 0.7)
+INACTIVITY_LIMIT_MIN = 40
+ELEC_UNIT_PRICE = 200
+
+# 이미지 경로 모음
+IMG_LOBBY = "images/match_home.png"
+IMG_FINISH = "images/match_highlight.png"
+IMG_TACTICS = "images/click0.png"
+IMG_POPUP_1 = "images/click1.png"
+IMG_POPUP_2 = "images/fhd3.png"
+IMG_PK = "images/pk_label.png"
+IMG_INGAME = "images/ingameCheck.png"
+
+# --- [2. 이미지 인식 좌표 (원본 복구 됨!)] ---
+
+TIER_AREA = (329, 263, 331, 63)
+REMAIN_POINT_AREA = (1047, 320, 105, 33)
+MY_SCORE_AREA = (790, 105, 138, 144)
+OPP_SCORE_AREA = (970, 110, 141, 130)
+
+RANK_AREA = (765, 370, 213, 91)
+PK_MY_SCORE_AREA = (830, 230, 65, 40)
+PK_OPP_SCORE_AREA = (1020, 230, 65, 40)
+
+POINT_AREA = (360, 380, 186, 86)
+IN_MY_SCORE_AREA = (320, 93, 40, 40)
+IN_OPP_SCORE_AREA = (356, 96, 40, 40)
+IN_GAME_TIME_AREA = (609, 96, 107, 39)
+
+# [자동진행을 위한 인식 좌표]
+SEARCH_FHD2 = () # 확인 ------------- 일단 제외
+SEARCH_FHD3 = (1416, 914, 269, 91) # 공식경기
+SEARCH_FHD4 = (1449, 979, 249, 77) # 진행
+SEARCH_FHD5 = (642, 626, 290, 126) # 선택완료
+SEARCH_FHD6 = (1422, 972, 243, 84) # 다음
+SEARCH_FHD7 = () # 확인 ------------- 일단 제외
+SEARCH_FHD8 = () #준비완료
+SEARCH_FHD9 = () # 확인 ------------- 일단 제외
+SEARCH_FHDESC = (1536, 990, 72, 54) 
+SEARCH_FHDESC2 = (1536, 990, 72, 54)
+SEARCH_FHS = (1747, 1008, 66, 48)
+SEARCH_FHSKIP = (1416, 1015, 72, 54) 
+
+# --- [3. 상태 관리(State Management) 객체화] ---
+class MacroState:
+    def __init__(self):
+        # 전적 및 보상
+        self.wins = 0
+        self.draws = 0
+        self.losses = 0
+        self.earned_fc = 0
+        self.recent_results = []
+        
+        # 시스템 구동 상태
+        self.is_running = True
+        self.is_active = False
+        self.start_timestamp = time.time()
+        self.last_update_time = time.time()
+        self.total_energy_wh = 0.0
+        
+        # 알림 및 제어 기준점
+        self.last_date = datetime.now().date()
+        self.last_pushed_score = 0
+        self.last_pushed_rank = 0
+        self.stuck_alert_sent = False
+        self.target_dt = None
+        self.tactics_changed = False
+        self.stop_after_match = False
+        self.current_tier = ""
+        self.current_point = None
+        self.current_rank = None
+        self.live_my_score = None
+        self.live_opp_score = None
+
+    def reset_daily_stats(self):
+        """자정 갱신 시 전적 초기화"""
+        self.wins = self.draws = self.losses = self.earned_fc = 0
+        self.recent_results = []
+        self.last_date = datetime.now().date()
+
+# 전역 상태 인스턴스 생성
+state = MacroState()
+
+# 외부 설정(json) 관리
+TELEGRAM_TOKEN = ""
+CHAT_ID = ""
+API_ENABLED = True
+REMOTE_ENABLED = True
+API_BASE_URL = "http://localhost:8080"
+API_KEY = "waggu-local-api-key-change-me"
+NICKNAME = "와꾸대장밥풀"
+
+def load_config():
+    if os.path.exists(CONFIG_FILE):
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+def reload():
+    global TELEGRAM_TOKEN, CHAT_ID, API_ENABLED, REMOTE_ENABLED, API_BASE_URL, API_KEY, NICKNAME
+    cfg = load_config()
+    TELEGRAM_TOKEN = cfg.get("TELEGRAM_TOKEN", "")
+    CHAT_ID = cfg.get("CHAT_ID", "")
+    API_ENABLED = cfg.get("API_ENABLED", True)
+    REMOTE_ENABLED = cfg.get("REMOTE_ENABLED", True)
+    API_BASE_URL = cfg.get("API_BASE_URL", "http://localhost:8080")
+    API_KEY = cfg.get("API_KEY", "waggu-local-api-key-change-me")
+    NICKNAME = cfg.get("NICKNAME", "와꾸대장밥풀")

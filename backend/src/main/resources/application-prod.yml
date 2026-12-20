@@ -1,0 +1,19 @@
+spring:
+  datasource:
+    url: ${DATABASE_URL}
+    driver-class-name: org.postgresql.Driver
+    username: ${DB_USERNAME:}
+    password: ${DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+      idle-timeout: 30000
+  jpa:
+    hibernate:
+      ddl-auto: update
+
+app:
+  seed:
+    enabled: ${SEED_DEMO_DATA:false}
+  remote:
+    require-auth: ${REMOTE_REQUIRE_AUTH:true}

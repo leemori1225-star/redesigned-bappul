@@ -1,0 +1,23 @@
+{
+    "target_point": "",
+    "target_rank": "",
+    "goal_rank": "",
+    "goal_point": "",
+    "streak_threshold": "",
+    "tactics": "7",
+    "score_diff": "2",
+    "TELEGRAM_TOKEN": "여기에_토큰을_입력하세요",
+    "CHAT_ID": "여기에_채팅ID를_입력하세요",
+    "API_ENABLED": true,
+    "REMOTE_ENABLED": true,
+    "API_BASE_URL": "http://localhost:8080",
+    "API_KEY": "여기에_발급받은_API_KEY를_입력하세요",
+    "NICKNAME": "본인_닉네임",
+    "use_point": true,
+    "use_rank": false,
+    "use_goal": false,
+    "use_pgoal": false,
+    "use_streak": true,
+    "use_tactics": true,
+    "use_f2": true
+}
