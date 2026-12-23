@@ -8,6 +8,7 @@ import sys
 import numpy as np
 import os
 import difflib
+import re
 
 pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
 
@@ -396,6 +397,83 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
     time.sleep(random.uniform(*config.DELAY_LONG))
     return True
 
+def _press_key_hold(key, hold_sec=0.15):
+    """DirectX 게임이 짧은 키 입력을 씹지 않도록 일정 시간 누른 뒤 뗍니다."""
+    pydirectinput.keyDown(key)
+    time.sleep(hold_sec)
+    pydirectinput.keyUp(key)
+
+def _parse_match_minute(time_text):
+    """'110:23', \"112'\", '120:00+1' 같은 문자열에서 분(int)을 추출합니다."""
+    if not time_text:
+        return None
+    m = re.match(r"^\s*(\d{1,3})(?::\d{2}|')", str(time_text))
+    if not m:
+        return None
+    return int(m.group(1))
+
+def process_gk_substitution(status_var):
+    """연장 무승부 시 포메이션 화면 진입을 대기한 뒤 선발 GK <-> 교체 4번째 GK를 교체합니다."""
+    try:
+        # 1. 포메이션 화면 진입 여부 확인
+        is_formation = find_image(config.IMG_GK_FORMATION, 0.75, region=config.REGION_GK_FORMATION)
+        if not is_formation:
+            elapsed = time.time() - config.state.gk_sub_requested_at
+            if elapsed >= config.GK_SUB_WAIT_TIMEOUT_SEC:
+                log_debug("연장 키퍼 교체 대기 타임아웃 - 교체 종료")
+                config.state.gk_sub_pending = False
+                config.state.gk_sub_done = True
+            else:
+                status_var.set(f"● 키퍼 교체 화면 대기 ({int(elapsed)}s)")
+            return
+
+        status_var.set("● 키퍼 교체 진행 중...")
+        log_debug("포메이션 화면 감지 - 키퍼 교체 동작 시작")
+        time.sleep(0.35)
+
+        # 2. 선발 GK 줄 클릭
+        pyautogui.click(*config.GK_START_CLICK)
+        time.sleep(0.35)
+
+        # 3. 교체 아래 4번째 줄(GK) 호버 후 초록 ⇄ 버튼 탐색/클릭
+        pyautogui.moveTo(*config.GK_SUB_HOVER, duration=0.15)
+        time.sleep(0.45)
+
+        swap_box = None
+        try:
+            swap_box = pyautogui.locateOnScreen(
+                config.IMG_GK_SWAP,
+                region=config.REGION_GK_SWAP,
+                confidence=0.75,
+            )
+        except Exception:
+            swap_box = None
+
+        if swap_box is not None:
+            sx, sy = pyautogui.center(swap_box)
+            pyautogui.click(sx, sy)
+            log_debug("연장 키퍼 교체 완료 (⇄ 클릭)")
+            time.sleep(0.45)
+        else:
+            log_error("키퍼 교체", "초록 교체 화살표(⇄) 인식 실패")
+
+        # 4. 확인 버튼 클릭 후 경기 복귀
+        ok_box = find_image(config.IMG_GK_OK, 0.75, region=config.REGION_GK_OK)
+        if ok_box is not None:
+            ox, oy = pyautogui.center(ok_box)
+            pyautogui.click(ox, oy)
+        else:
+            pyautogui.click(*config.GK_OK_FALLBACK)
+        time.sleep(0.5)
+
+        config.state.gk_sub_pending = False
+        config.state.gk_sub_done = True
+        status_var.set("● 키퍼 교체 완료")
+    except Exception as e:
+        log_error("연장 키퍼 교체", e)
+        config.state.gk_sub_pending = False
+        config.state.gk_sub_done = True
+
 def process_simple_actions(status_var, check_score, change_succes, push_settings):
     """단순 이미지 인식 및 키보드 입력(Space, S, ESC, 전술 변경)을 처리합니다."""
     try:
@@ -473,6 +551,9 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 #log_debug("로비 인식 성공")
                 check_score = change_succes = None
                 config.state.tactics_changed = False
+                config.state.gk_sub_pending = False
+                config.state.gk_sub_done = False
+                config.state.gk_sub_requested_at = 0.0
                 if config.state.live_my_score is not None or config.state.live_opp_score is not None or config.state.live_match_time is not None:
                     config.state.live_my_score = None
                     config.state.live_opp_score = None
@@ -491,6 +572,16 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                     break # 목표 달성 시 루프 탈출
                 time.sleep(random.uniform(*config.DELAY_SHORT))
                 continue # 로비 작업 후 루프 처음으로
+
+            # 2.5. 연장 키퍼 교체 대기/진행 중일 때는 단순 액션(Space/ESC) 건너뛰기
+            if config.state.gk_sub_pending:
+                if find_image(config.IMG_FINISH, 0.7):
+                    config.state.gk_sub_pending = False
+                    config.state.gk_sub_done = False
+                else:
+                    process_gk_substitution(status_var)
+                    time.sleep(0.3)
+                    continue
 
             # 3. 인게임 실시간 스코어 및 경기 시간 판독 (웹 LIVE 전송 + 전술 변경 감지)
             now_ts = time.time()
@@ -538,6 +629,22 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                         except Exception as e:
                             log_error("전술 점수차 체크", e)
 
+                    # 3.5. 연장 무승부 키퍼 교체 트리거 (설정 시간 이상 ~ 119분, 1경기 1회)
+                    if push_active['use_gk_sub'].get() and not config.state.gk_sub_done and not config.state.gk_sub_pending:
+                        try:
+                            gk_min_raw = str(push_settings['gk_sub_minute'].get()).strip()
+                            target_gk_min = int(gk_min_raw) if gk_min_raw.isdigit() else 110
+                            cur_min = _parse_match_minute(config.state.live_match_time)
+                            if my_live == opp_live and cur_min is not None and target_gk_min <= cur_min <= 119:
+                                _press_key_hold('esc', 0.15)
+                                config.state.gk_sub_pending = True
+                                config.state.gk_sub_requested_at = time.time()
+                                status_var.set(f"● 연장 키퍼 교체 예약 ({cur_min}분, ESC)")
+                                log_debug(f"연장 키퍼 교체 트리거: {my_live}:{opp_live}, {config.state.live_match_time} (기준 {target_gk_min}분)")
+                                continue
+                        except Exception as e:
+                            log_error("키퍼 교체 트리거 체크", e)
+
             # 4. 경기 종료 상태 인식 및 처리
             is_finish = find_image(config.IMG_FINISH, 0.7)
             if is_finish:
@@ -545,6 +652,9 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 config.state.live_my_score = None
                 config.state.live_opp_score = None
                 config.state.live_match_time = None
+                config.state.gk_sub_pending = False
+                config.state.gk_sub_done = False
+                config.state.gk_sub_requested_at = 0.0
                 api.report_live_status(
                     running=config.state.is_active,
                     status_text="● 경기 종료 - 결과 기록 중",

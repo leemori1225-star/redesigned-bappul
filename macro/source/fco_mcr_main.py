@@ -37,7 +37,8 @@ def load_config(push_settings, push_active):
             "API_ENABLED": True, "REMOTE_ENABLED": True, "API_BASE_URL": "http://localhost:8080",
             "API_KEY": "waggu-local-api-key-change-me", "NICKNAME": "",
             "use_point": True, "use_rank": False, "use_goal": False, 
-            "use_pgoal": False, "use_streak": True, "use_tactics": True, "use_f2": True
+            "use_pgoal": False, "use_streak": True, "use_tactics": True, "use_f2": True,
+            "use_gk_sub": False, "gk_sub_minute": "110"
         }
         with open(config.CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(default_data, f, ensure_ascii=False, indent=4)
@@ -129,7 +130,8 @@ def start_ui():
     
     push_settings = {
         'target_point': tk.StringVar(), 'target_rank': tk.StringVar(), 'goal_rank': tk.StringVar(), 'goal_point': tk.StringVar(),
-        'streak_threshold': tk.StringVar(), 'tactics': tk.StringVar(value="7"), 'score_diff': tk.StringVar(value="2")
+        'streak_threshold': tk.StringVar(), 'tactics': tk.StringVar(value="7"), 'score_diff': tk.StringVar(value="2"),
+        'gk_sub_minute': tk.StringVar(value="110")
     }
     
     # logic.py와 연동되는 원본 데이터
@@ -148,7 +150,7 @@ def start_ui():
         'total': tk.StringVar(value="0판"), 'win_rate': tk.StringVar(value="승률 0%")
     }
 
-    push_active = {k: tk.BooleanVar(value=v) for k, v in [('use_point',True), ('use_rank',False), ('use_goal',False), ('use_pgoal',False), ('use_streak',True), ('use_tactics',True), ('use_f2',True)]}
+    push_active = {k: tk.BooleanVar(value=v) for k, v in [('use_point',True), ('use_rank',False), ('use_goal',False), ('use_pgoal',False), ('use_streak',True), ('use_tactics',True), ('use_f2',True), ('use_gk_sub',False)]}
 
     # 1. 헤더 영역
     header_frame = tk.Frame(root, bg=THEME["bg_main"])
@@ -289,6 +291,14 @@ def start_ui():
     
     tk.Label(f_tac, text="전술:", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(8, 2))
     tk.Entry(f_tac, textvariable=push_settings['tactics'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0).pack(side="left")
+
+    f_gk = tk.Frame(tactics_frame, bg=THEME["bg_main"])
+    f_gk.pack(fill="x", pady=(6, 2))
+    tk.Checkbutton(f_gk, variable=push_active['use_gk_sub'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], bd=0).pack(side="left")
+    tk.Label(f_gk, text="연장 키퍼 교체", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 9)).pack(side="left", padx=(0, 12))
+    tk.Label(f_gk, text="연장시간:", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(0, 2))
+    tk.Entry(f_gk, textvariable=push_settings['gk_sub_minute'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0, validate="key", validatecommand=vcmd).pack(side="left")
+    tk.Label(f_gk, text="분", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(3, 0))
 
     off_frame = tk.LabelFrame(root, text=" AUTO SHUTDOWN ", font=("Consolas", 9, "bold"), fg=THEME["accent"], bg=THEME["bg_main"], bd=1, relief="ridge", padx=10, pady=10)
     btn_switch = tk.Button(off_frame, text="SYSTEM SHUTDOWN: OFF", font=("Consolas", 9, "bold"), bg=THEME["bg_main"], fg=THEME["text_title"], bd=0, cursor="hand2", command=lambda: toggle_auto_off(auto_exit_vars, btn_switch, THEME))

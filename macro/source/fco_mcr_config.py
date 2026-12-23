@@ -23,6 +23,9 @@ IMG_POPUP_1 = "images/click1.png"
 IMG_POPUP_2 = "images/fhd3.png"
 IMG_PK = "images/pk_label.png"
 IMG_INGAME = "images/ingameCheck.png"
+IMG_GK_FORMATION = "images/gk_formation.png"
+IMG_GK_SWAP = "images/gk_swap.png"
+IMG_GK_OK = "images/gk_ok.png"
 
 # --- [2. 이미지 인식 좌표 (원본 복구 됨!)] ---
 
@@ -39,6 +42,15 @@ POINT_AREA = (360, 380, 186, 86)
 IN_MY_SCORE_AREA = (320, 93, 40, 40)
 IN_OPP_SCORE_AREA = (356, 96, 40, 40)
 IN_GAME_TIME_AREA = (609, 96, 107, 39)
+
+# [연장 키퍼 교체 좌표/영역 - 1920x1080 창모드 최대화 & 교체 4명 기준]
+REGION_GK_FORMATION = (800, 225, 310, 90)
+REGION_GK_SWAP = (1525, 920, 125, 85)
+REGION_GK_OK = (1440, 985, 250, 90)
+GK_START_CLICK = (1350, 757)   # 선발 GK 줄 클릭
+GK_SUB_HOVER = (1350, 962)     # 교체 아래 4번째 줄(GK) 마우스 호버
+GK_OK_FALLBACK = (1564, 1030)  # 확인 버튼 중심
+GK_SUB_WAIT_TIMEOUT_SEC = 60   # 일시정지 예약 후 포메이션 화면 대기 최대 초
 
 # [자동진행을 위한 인식 좌표]
 SEARCH_FHD2 = () # 확인 ------------- 일단 제외
@@ -85,6 +97,9 @@ class MacroState:
         self.live_my_score = None
         self.live_opp_score = None
         self.live_match_time = None
+        self.gk_sub_pending = False
+        self.gk_sub_done = False
+        self.gk_sub_requested_at = 0.0
 
     def reset_daily_stats(self):
         """자정 갱신 시 전적 초기화"""
