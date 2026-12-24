@@ -32,6 +32,11 @@ export default function DashboardTab({ data }) {
   } = data;
 
   const r20Slots = Array.from({ length: 20 }, (_, i) => recent20?.results?.[i] || null);
+  const isNonChampTier = Boolean(today?.currentTier) && !today.currentTier.includes('챔피언스');
+  const hasPromoPoints =
+    isNonChampTier &&
+    today?.promotionPointsLeft !== null &&
+    today?.promotionPointsLeft !== undefined;
 
   return (
     <>
@@ -146,14 +151,18 @@ export default function DashboardTab({ data }) {
               <div className="sub gold">FC {formatNumber(today?.earnedFc ?? 0)}</div>
             </div>
             <div className="mini-card">
-              <div className="label">현재 점수</div>
-              <div className="value">{today?.currentPoint ?? '-'}</div>
-              <div className="sub">실시간 기준</div>
+              <div className="label">{hasPromoPoints ? '승격까지' : '현재 점수'}</div>
+              <div className="value">
+                {isNonChampTier
+                  ? (hasPromoPoints ? `${formatNumber(today.promotionPointsLeft)}점` : '-')
+                  : (today?.currentPoint ?? '-')}
+              </div>
+              <div className="sub">{isNonChampTier ? '비챔피언스 기준' : '실시간 기준'}</div>
             </div>
             <div className="mini-card">
               <div className="label">현재 등수</div>
-              <div className="value">{today?.currentRank ?? '-'}</div>
-              <div className="sub">실시간 기준</div>
+              <div className="value">{isNonChampTier ? '-' : (today?.currentRank ?? '-')}</div>
+              <div className="sub">{isNonChampTier ? '비챔피언스 기준' : '실시간 기준'}</div>
             </div>
           </div>
         </section>

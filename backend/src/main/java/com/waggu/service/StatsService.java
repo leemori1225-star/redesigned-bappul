@@ -56,19 +56,23 @@ public class StatsService {
         record.setPkMyScore(req.pkMyScore());
         record.setPkOppScore(req.pkOppScore());
         record.setTier(TierRankUtil.normalizeTier(req.tier()));
-        record.setPointAfter(req.pointAfter());
-        record.setRankAfter(req.rankAfter());
+        boolean isNonChamp = isNonChampionTier(record.getTier());
+        record.setPointAfter(isNonChamp ? null : req.pointAfter());
+        record.setRankAfter(isNonChamp ? null : req.rankAfter());
+        record.setPromotionPointsLeft(isNonChamp ? req.promotionPointsLeft() : null);
 
-        if (req.pointDelta() != null) {
-            record.setPointDelta(req.pointDelta());
-        } else if (req.pointAfter() != null && prev != null && prev.getPointAfter() != null) {
-            record.setPointDelta(req.pointAfter() - prev.getPointAfter());
-        }
+        if (!isNonChamp) {
+            if (req.pointDelta() != null) {
+                record.setPointDelta(req.pointDelta());
+            } else if (req.pointAfter() != null && prev != null && prev.getPointAfter() != null) {
+                record.setPointDelta(req.pointAfter() - prev.getPointAfter());
+            }
 
-        if (req.rankDelta() != null) {
-            record.setRankDelta(req.rankDelta());
-        } else if (req.rankAfter() != null && prev != null && prev.getRankAfter() != null) {
-            record.setRankDelta(prev.getRankAfter() - req.rankAfter()); // positive = rank improved
+            if (req.rankDelta() != null) {
+                record.setRankDelta(req.rankDelta());
+            } else if (req.rankAfter() != null && prev != null && prev.getRankAfter() != null) {
+                record.setRankDelta(prev.getRankAfter() - req.rankAfter()); // positive = rank improved
+            }
         }
 
         int earnedFc = req.earnedFc() != null ? req.earnedFc() :
@@ -99,11 +103,22 @@ public class StatsService {
         if (record.getTier() != null && !isPlaceholderTier(record.getTier())) {
             live.setCurrentTier(record.getTier());
         }
-        if (record.getPointAfter() != null) {
-            live.setCurrentPoint(record.getPointAfter());
-        }
-        if (record.getRankAfter() != null) {
-            live.setCurrentRank(record.getRankAfter());
+        if (isNonChamp) {
+            live.setCurrentPoint(null);
+            live.setCurrentRank(null);
+            if (record.getPromotionPointsLeft() != null) {
+                live.setPromotionPointsLeft(record.getPromotionPointsLeft());
+            }
+        } else {
+            if (record.getPointAfter() != null) {
+                live.setCurrentPoint(record.getPointAfter());
+            }
+            if (record.getRankAfter() != null) {
+                live.setCurrentRank(record.getRankAfter());
+            }
+            if (record.getTier() != null && record.getTier().contains("챔피언스")) {
+                live.setPromotionPointsLeft(null);
+            }
         }
         live.setLastUpdatedAt(LocalDateTime.now());
         live.setLastHeartbeatAt(LocalDateTime.now());
@@ -124,8 +139,22 @@ public class StatsService {
         }
         Integer prevLivePoint = live.getCurrentPoint();
         Integer prevLiveRank = live.getCurrentRank();
-        if (req.currentPoint() != null) live.setCurrentPoint(req.currentPoint());
-        if (req.currentRank() != null) live.setCurrentRank(req.currentRank());
+        boolean isLiveNonChamp = isNonChampionTier(live.getCurrentTier());
+        if (Boolean.TRUE.equals(req.clearRankAndPoint()) || isLiveNonChamp) {
+            live.setCurrentPoint(null);
+            live.setCurrentRank(null);
+            if (req.promotionPointsLeft() != null) {
+                live.setPromotionPointsLeft(req.promotionPointsLeft());
+            }
+        } else {
+            if (req.currentPoint() != null) live.setCurrentPoint(req.currentPoint());
+            if (req.currentRank() != null) live.setCurrentRank(req.currentRank());
+            if (live.getCurrentTier() != null && live.getCurrentTier().contains("챔피언스")) {
+                live.setPromotionPointsLeft(null);
+            } else if (req.promotionPointsLeft() != null) {
+                live.setPromotionPointsLeft(req.promotionPointsLeft());
+            }
+        }
         if (Boolean.TRUE.equals(req.clearLiveMatch())) {
             live.setOppNickname(null);
             live.setLiveMyScore(null);
@@ -150,8 +179,10 @@ public class StatsService {
 
         // When returning to lobby with a freshly OCR'd point/rank, sync the just-finished match
         // so its pointAfter/rankAfter and deltas reflect post-match values instead of lagging by 1 game.
-        boolean pointChanged = req.currentPoint() != null && !Objects.equals(prevLivePoint, req.currentPoint());
-        boolean rankChanged = req.currentRank() != null && !Objects.equals(prevLiveRank, req.currentRank());
+        boolean pointChanged = !isLiveNonChamp && !Boolean.TRUE.equals(req.clearRankAndPoint())
+                && req.currentPoint() != null && !Objects.equals(prevLivePoint, req.currentPoint());
+        boolean rankChanged = !isLiveNonChamp && !Boolean.TRUE.equals(req.clearRankAndPoint())
+                && req.currentRank() != null && !Objects.equals(prevLiveRank, req.currentRank());
         if (pointChanged || rankChanged) {
             syncLatestMatchWithLobbySnapshot(nickname, req.currentPoint(), req.currentRank(), now);
         }
@@ -271,7 +302,8 @@ public class StatsService {
         int total = wins + draws + losses;
         ApiDtos.TodayStatsDto todayStats = new ApiDtos.TodayStatsDto(
                 total, wins, draws, losses, winRate(wins, total), fc,
-                liveDto.currentTier(), liveDto.currentPoint(), liveDto.currentRank()
+                liveDto.currentTier(), liveDto.currentPoint(), liveDto.currentRank(),
+                liveDto.promotionPointsLeft()
         );
 
         // Recent 20 (ordered oldest -> newest left-to-right just like main.png)
@@ -442,8 +474,10 @@ public class StatsService {
             boolean online = live != null && isOnline(live.getLastHeartbeatAt());
             String[] streak = computeCurrentStreak(list);
             String tier = live != null && live.getCurrentTier() != null ? live.getCurrentTier() : latest.getTier();
-            Integer point = live != null && live.getCurrentPoint() != null ? live.getCurrentPoint() : latest.getPointAfter();
-            Integer currentRank = live != null && live.getCurrentRank() != null ? live.getCurrentRank() : latest.getRankAfter();
+            String normalizedTier = TierRankUtil.normalizeTier(tier);
+            boolean nonChampRow = isNonChampionTier(normalizedTier);
+            Integer point = nonChampRow ? null : (live != null && live.getCurrentPoint() != null ? live.getCurrentPoint() : latest.getPointAfter());
+            Integer currentRank = nonChampRow ? null : (live != null && live.getCurrentRank() != null ? live.getCurrentRank() : latest.getRankAfter());
 
             rows.add(new ApiDtos.RankingRowDto(
                     0,
@@ -554,7 +588,7 @@ public class StatsService {
         return new ApiDtos.MatchRowDto(
                 m.getId(), m.getNickname(), m.getPlayedAt(), m.getOpponentNickname(),
                 m.getResult(), m.getPointAfter(), m.getPointDelta(),
-                m.getRankAfter(), m.getRankDelta(),
+                m.getRankAfter(), m.getRankDelta(), m.getPromotionPointsLeft(),
                 m.getMyScore(), m.getOppScore(),
                 m.isPk(), m.getPkMyScore(), m.getPkOppScore(),
                 m.getTier(), m.getEarnedFc(), myScorers
@@ -578,6 +612,7 @@ public class StatsService {
                 TierRankUtil.normalizeTier(l.getCurrentTier()),
                 l.getCurrentPoint(),
                 l.getCurrentRank(),
+                l.getPromotionPointsLeft(),
                 l.getOppNickname(),
                 l.getLiveMyScore(),
                 l.getLiveOppScore(),
@@ -640,6 +675,11 @@ public class StatsService {
         if (tier == null || tier.isBlank()) return true;
         String clean = tier.replace("티어:", "").replace(" ", "").trim();
         return clean.isEmpty() || clean.equals("측정중") || clean.equals("미확인");
+    }
+
+    private boolean isNonChampionTier(String tier) {
+        if (isPlaceholderTier(tier)) return false;
+        return !tier.contains("챔피언스");
     }
 
     private String trimOrNull(String val) {

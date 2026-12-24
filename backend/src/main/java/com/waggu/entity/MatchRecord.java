@@ -57,6 +57,9 @@ public class MatchRecord {
     @Column(name = "rank_delta")
     private Integer rankDelta;
 
+    @Column(name = "promotion_points_left")
+    private Integer promotionPointsLeft;
+
     @Column(name = "earned_fc", nullable = false)
     private Integer earnedFc = 0;
 
@@ -98,6 +101,8 @@ public class MatchRecord {
     public void setRankAfter(Integer rankAfter) { this.rankAfter = rankAfter; }
     public Integer getRankDelta() { return rankDelta; }
     public void setRankDelta(Integer rankDelta) { this.rankDelta = rankDelta; }
+    public Integer getPromotionPointsLeft() { return promotionPointsLeft; }
+    public void setPromotionPointsLeft(Integer promotionPointsLeft) { this.promotionPointsLeft = promotionPointsLeft; }
     public Integer getEarnedFc() { return earnedFc; }
     public void setEarnedFc(Integer earnedFc) { this.earnedFc = earnedFc; }
     public LocalDateTime getPlayedAt() { return playedAt; }

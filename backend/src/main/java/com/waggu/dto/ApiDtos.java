@@ -29,6 +29,7 @@ public final class ApiDtos {
             Integer pointDelta,
             Integer rankAfter,
             Integer rankDelta,
+            Integer promotionPointsLeft,
             Integer earnedFc,
             LocalDateTime playedAt,
             List<ScorerItem> myScorers,
@@ -42,6 +43,8 @@ public final class ApiDtos {
             String currentTier,
             Integer currentPoint,
             Integer currentRank,
+            Integer promotionPointsLeft,
+            Boolean clearRankAndPoint,
             String oppNickname,
             Integer liveMyScore,
             Integer liveOppScore,
@@ -60,6 +63,7 @@ public final class ApiDtos {
             String currentTier,
             Integer currentPoint,
             Integer currentRank,
+            Integer promotionPointsLeft,
             String oppNickname,
             Integer liveMyScore,
             Integer liveOppScore,
@@ -86,7 +90,8 @@ public final class ApiDtos {
             int earnedFc,
             String currentTier,
             Integer currentPoint,
-            Integer currentRank
+            Integer currentRank,
+            Integer promotionPointsLeft
     ) {}
 
     public record ExtremesDto(
@@ -122,6 +127,7 @@ public final class ApiDtos {
             Integer pointDelta,
             Integer rankAfter,
             Integer rankDelta,
+            Integer promotionPointsLeft,
             Integer myScore,
             Integer oppScore,
             boolean pk,
