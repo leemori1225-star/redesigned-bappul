@@ -26,6 +26,17 @@ IMG_INGAME = "images/ingameCheck.png"
 IMG_GK_FORMATION = "images/gk_formation.png"
 IMG_GK_SWAP = "images/gk_swap.png"
 IMG_GK_OK = "images/gk_ok.png"
+IMG_SCORER_ANCHOR = "images/scorer_anchor.png"
+
+# [내 팀 득점자 백그라운드 OCR 설정 - 무거울 경우 False로 끄기만 하면 완전 비활성화]
+SCORER_OCR_ENABLED = True
+REGION_SCORER_ANCHOR = (1430, 790, 250, 88)   # 우하단 전술바 아이콘(≡ 👁 📉 —, 매크로 창과 안 겹침)
+SCORER_LEFT_STRIP = (508, 370, 372, 250)     # 왼쪽 득점자 최대 6줄 영역
+SCORER_ROW_HEIGHT = 37
+SCORER_BASE_Y_BOTTOM = 614
+SCORER_NAME_X_REL = (4, 227)
+SCORER_MIN_X_REL = (232, 367)
+SCORER_MAX_ROWS = 6
 
 # --- [2. 이미지 인식 좌표 (원본 복구 됨!)] ---
 
@@ -53,9 +64,10 @@ GK_OK_FALLBACK = (1564, 1030)  # 확인 버튼 중심
 GK_SUB_WAIT_TIMEOUT_SEC = 60   # 일시정지 예약 후 포메이션 화면 대기 최대 초
 
 # [자동진행을 위한 인식 좌표]
+REGION_LOBBY = (220, 120, 245, 95) # 공식경기 감독모드 홈 (요구사항3 실측 기반)
 SEARCH_FHD2 = () # 확인 ------------- 일단 제외
-SEARCH_FHD3 = (1416, 914, 269, 91) # 공식경기
-SEARCH_FHD4 = (1449, 979, 249, 77) # 진행
+SEARCH_FHD3 = (1416, 914, 269, 91) # 공식경기 (로비 안전성 유지를 위해 현재 전체 화면 유지)
+SEARCH_FHD4 = (1440, 979, 265, 98) # 진행 (요구사항4 실측 기반 하단 마진 확대)
 SEARCH_FHD5 = (642, 626, 290, 126) # 선택완료
 SEARCH_FHD6 = (1422, 972, 243, 84) # 다음
 SEARCH_FHD7 = () # 확인 ------------- 일단 제외

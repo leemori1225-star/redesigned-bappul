@@ -4,6 +4,7 @@ from fco_mcr_score import get_live_score, is_check_score, read_match_time, recog
 from fco_mcr_common import find_image, capture_gray_frame, find_image_in_frame
 import fco_mcr_config as config
 import fco_mcr_api as api
+import fco_mcr_scorers as scorers
 import sys
 import numpy as np
 import os
@@ -353,6 +354,7 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
                 point_after=config.state.current_point if is_champ_tier else None,
                 rank_after=config.state.current_rank if is_champ_tier else None,
                 promotion_points_left=None if is_champ_tier else config.state.promotion_points_left,
+                my_scorers=scorers.get_my_scorers(),
                 earned_fc=match_fc,
                 is_pk=is_pk,
                 pk_my_score=pk_my_val,
@@ -540,6 +542,9 @@ def process_simple_actions(status_var, check_score, change_succes, push_settings
 
         # 전술 변경 체크
         is_change = find_image_in_frame(frame, config.IMG_TACTICS, 0.7) if check_score else None
+
+        # 내 팀 득점자 앵커 체크 (백그라운드 OCR - 메인 루프 지연 없음)
+        scorers.check_and_queue_scorers(frame, my_score=config.state.live_my_score)
         
         # 키 입력 체크 (루프당 캡처 1회 + region 슬라이싱)
         if _match_simple_group(frame, ('fhd2', 'fhd4', 'fhd5', 'fhd7', 'fhd8', 'fhd9'), 0.7, use_fallback):
@@ -599,6 +604,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 live_my_score=config.state.live_my_score,
                 live_opp_score=config.state.live_opp_score,
                 match_time_text=config.state.live_match_time,
+                live_my_scorers=scorers.get_my_scorers() if config.state.live_my_score else None,
                 force=False,
             )
 
@@ -614,10 +620,11 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
             status_var.set("● 매크로 가동 중...")
 
             # 2. 로비 상태 인식 및 처리
-            is_lobby = find_image(config.IMG_LOBBY, 0.7)
+            is_lobby = find_image(config.IMG_LOBBY, 0.7, region=config.REGION_LOBBY)
             if is_lobby:
                 #log_debug("로비 인식 성공")
                 config.state.last_simple_action_hit = time.time()
+                scorers.reset_scorers()
                 check_score = change_succes = None
                 config.state.tactics_changed = False
                 config.state.gk_sub_pending = False
@@ -679,6 +686,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             live_my_score=my_live,
                             live_opp_score=opp_live,
                             match_time_text=config.state.live_match_time,
+                            live_my_scorers=scorers.get_my_scorers(),
                             force=True,
                         )
                     if push_active['use_tactics'].get() and check_score is None:
@@ -734,6 +742,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 if not process_match_finish(labels, status_var, auto_exit_vars, push_settings, push_active):
                     config.state.is_active = config.state.is_running = False
                     break # 예약 종료 시 루프 탈출
+                scorers.reset_scorers()
                 continue # 결과 기록 후 루프 처음으로
 
             # 5. 기타 단순 액션 처리 (버튼 클릭 등)

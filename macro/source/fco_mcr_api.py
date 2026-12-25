@@ -156,6 +156,7 @@ def report_live_status(
     live_my_score=None,
     live_opp_score=None,
     match_time_text=None,
+    live_my_scorers=None,
     clear_live_match=False,
     force=False,
 ):
@@ -193,6 +194,8 @@ def report_live_status(
         payload["liveOppScore"] = int(live_opp_score)
     if match_time_text is not None:
         payload["matchTimeText"] = match_time_text
+    if live_my_scorers is not None:
+        payload["liveMyScorers"] = list(live_my_scorers)
 
     _enqueue_post("/api/live/status", payload)
 

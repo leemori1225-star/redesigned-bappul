@@ -19,5 +19,8 @@
     "use_pgoal": false,
     "use_streak": true,
     "use_tactics": true,
-    "use_f2": true
+    "use_f2": true,
+    "use_gk_sub": false,
+    "gk_sub_minute": "110",
+    "my_players": []
 }
