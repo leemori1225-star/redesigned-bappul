@@ -111,6 +111,7 @@ def report_match_result(
     tier=None,
     point_after=None,
     rank_after=None,
+    promotion_points_left=None,
     earned_fc=0,
     is_pk=False,
     pk_my_score=None,
@@ -134,6 +135,7 @@ def report_match_result(
         "tier": tier,
         "pointAfter": point_after,
         "rankAfter": rank_after,
+        "promotionPointsLeft": int(promotion_points_left) if promotion_points_left is not None else None,
         "earnedFc": int(earned_fc),
         "playedAt": datetime.now().isoformat(timespec="seconds"),
         "myScorers": my_scorers or [],
@@ -148,6 +150,8 @@ def report_live_status(
     current_tier=None,
     current_point=None,
     current_rank=None,
+    promotion_points_left=None,
+    clear_rank_and_point=False,
     opp_nickname=None,
     live_my_score=None,
     live_opp_score=None,
@@ -175,6 +179,10 @@ def report_live_status(
         payload["currentPoint"] = int(current_point)
     if current_rank is not None:
         payload["currentRank"] = int(current_rank)
+    if promotion_points_left is not None:
+        payload["promotionPointsLeft"] = int(promotion_points_left)
+    if clear_rank_and_point:
+        payload["clearRankAndPoint"] = True
     if clear_live_match:
         payload["clearLiveMatch"] = True
     if opp_nickname is not None:

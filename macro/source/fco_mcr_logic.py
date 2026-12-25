@@ -1,7 +1,7 @@
 import pyautogui, pydirectinput, time, random, requests, subprocess, cv2, psutil, pytesseract, traceback
 from datetime import datetime
 from fco_mcr_score import get_live_score, is_check_score, read_match_time, recognize_score, capture_unrecognized_images
-from fco_mcr_common import find_image
+from fco_mcr_common import find_image, capture_gray_frame, find_image_in_frame
 import fco_mcr_config as config
 import fco_mcr_api as api
 import sys
@@ -89,6 +89,19 @@ def check_inactivity(now):
 
 # --- [2. 게임 로직 처리 분리] ---
 
+def _parse_promotion_points(remain_text):
+    """'5승격까지4점', '승격까지16점' 등 OCR 문자열에서 승격까지 남은 점수를 추출합니다."""
+    if not remain_text:
+        return None
+    compact = str(remain_text).replace(" ", "").replace("5승격", "승격").replace("5잔류", "잔류")
+    m = re.search(r"승격(?:까지)?(\d{1,3})점?", compact)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"(\d{1,3})점", compact)
+    if m:
+        return int(m.group(1))
+    return None
+
 def process_lobby(labels, status_var, push_settings, push_active):
     """로비 상태일 때의 점수, 랭크 판독 및 목표 달성 여부를 체크합니다."""
     status_var.set("● Lobby - 경기 시작 시도")
@@ -164,7 +177,10 @@ def process_lobby(labels, status_var, push_settings, push_active):
             config.state.current_tier = tier_str
 
         # 🚀 2. 티어에 따른 점수/남은승점 분기 처리
+        is_confirmed_non_champ = False
         if "챔피언스" in tier_str:
+            config.state.non_champ_streak = 0
+            config.state.promotion_points_left = None
             try:
                 # 점수 판독
                 point_img = pyautogui.screenshot(region=config.POINT_AREA).convert('L')
@@ -215,6 +231,12 @@ def process_lobby(labels, status_var, push_settings, push_active):
             
         else:
             # [그 외 하위 티어] -> '승격 남은 승점' 영역 판독
+            if matches:
+                config.state.non_champ_streak += 1
+                is_confirmed_non_champ = config.state.non_champ_streak >= 2 or config.state.current_point is None
+                if is_confirmed_non_champ:
+                    config.state.current_point = None
+                    config.state.current_rank = None
             try:
                 # --- [그 외 하위 티어] : 승점 영역 한글 포함 판독 ---
                 log_debug(f"승점 인식 성공:")
@@ -232,6 +254,9 @@ def process_lobby(labels, status_var, push_settings, push_active):
                 
                 # Tesseract 특유의 불필요한 띄어쓰기 제거 (예: "승 격" -> "승격")
                 remain_str = remain_str.replace(" ", "").replace("5승격", "승격").replace("5잔류", "잔류")
+                promo_pts = _parse_promotion_points(remain_str)
+                if promo_pts is not None:
+                    config.state.promotion_points_left = promo_pts
                 
                 if remain_str:
                     labels['point'].set(f"현재 점수: {remain_str}")
@@ -242,16 +267,20 @@ def process_lobby(labels, status_var, push_settings, push_active):
 
     except Exception as e:
         log_error("티어 판독", e)
+        is_confirmed_non_champ = False
     
-    # 팝업 닫기 처리
+    # 팝업 닫기 처리 (로비 확인/경기시작 버튼은 누락 방지를 위해 전체 화면 탐색 유지, 중복 호출 제거)
     try:
-        if find_image(config.IMG_POPUP_1, 0.85): 
-            x, y = pyautogui.center(find_image(config.IMG_POPUP_1, 0.85))
+        popup1_box = find_image(config.IMG_POPUP_1, 0.85)
+        if popup1_box:
+            x, y = pyautogui.center(popup1_box)
             pyautogui.click(x, y)
-        elif find_image(config.IMG_POPUP_2, 0.85):
-            x, y = pyautogui.center(find_image(config.IMG_POPUP_2, 0.85))
-            pyautogui.click(x, y)
-            time.sleep(random.uniform(*config.DELAY_LONG))
+        else:
+            popup2_box = find_image(config.IMG_POPUP_2, 0.85)
+            if popup2_box:
+                x, y = pyautogui.center(popup2_box)
+                pyautogui.click(x, y)
+                time.sleep(random.uniform(*config.DELAY_LONG))
     except Exception as e:
         log_error("로비 팝업 닫기", e)
 
@@ -261,6 +290,8 @@ def process_lobby(labels, status_var, push_settings, push_active):
         current_tier=config.state.current_tier,
         current_point=config.state.current_point,
         current_rank=config.state.current_rank,
+        promotion_points_left=config.state.promotion_points_left,
+        clear_rank_and_point=is_confirmed_non_champ,
         force=False,
     )
 
@@ -313,13 +344,15 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
             else: config.state.losses += 1
 
             # 서버 DB 저장 (비동기 큐 전송)
+            is_champ_tier = "챔피언스" in (current_tier or "")
             api.report_match_result(
                 result_char=res_char,
                 my_score=int(my_s),
                 opp_score=int(opp_s),
                 tier=current_tier,
-                point_after=config.state.current_point,
-                rank_after=config.state.current_rank,
+                point_after=config.state.current_point if is_champ_tier else None,
+                rank_after=config.state.current_rank if is_champ_tier else None,
+                promotion_points_left=None if is_champ_tier else config.state.promotion_points_left,
                 earned_fc=match_fc,
                 is_pk=is_pk,
                 pk_my_score=pk_my_val,
@@ -474,26 +507,58 @@ def process_gk_substitution(status_var):
         config.state.gk_sub_pending = False
         config.state.gk_sub_done = True
 
+def _match_simple_group(frame, names, confidence, use_fallback=False):
+    """루프당 1회 캡처된 흑백 프레임에서 region 우선으로 탐색하고, 필요 시 안전망 전체 탐색을 수행합니다."""
+    for img in names:
+        path = f"images/{img}.png"
+        region = config.SIMPLE_ACTION_REGIONS.get(img)
+        if find_image_in_frame(frame, path, confidence=confidence, region=region):
+            return img
+    if use_fallback:
+        for img in names:
+            region = config.SIMPLE_ACTION_REGIONS.get(img)
+            if not region:
+                continue
+            path = f"images/{img}.png"
+            box = find_image_in_frame(frame, path, confidence=confidence, region=None)
+            if box:
+                log_debug(f"[REGION MISS] {img} -> {box} (전체 화면 안전망 감지)")
+                return img
+    return None
+
 def process_simple_actions(status_var, check_score, change_succes, push_settings):
     """단순 이미지 인식 및 키보드 입력(Space, S, ESC, 전술 변경)을 처리합니다."""
     try:
+        frame = capture_gray_frame()
+        now_ts = time.time()
+        use_fallback = (
+            (now_ts - config.state.last_simple_action_hit) >= config.SIMPLE_ACTION_FALLBACK_SEC
+            and (now_ts - config.state.last_simple_fallback_ts) >= config.SIMPLE_ACTION_FALLBACK_SEC
+        )
+        if use_fallback:
+            config.state.last_simple_fallback_ts = now_ts
+
         # 전술 변경 체크
-        is_change = find_image(config.IMG_TACTICS, 0.7) if check_score else None
+        is_change = find_image_in_frame(frame, config.IMG_TACTICS, 0.7) if check_score else None
         
-        # 키 입력 체크
-        if any(find_image(f"images/{img}.png", 0.7) for img in ['fhd2', 'fhd4', 'fhd5', 'fhd7', 'fhd8', 'fhd9']):
+        # 키 입력 체크 (루프당 캡처 1회 + region 슬라이싱)
+        if _match_simple_group(frame, ('fhd2', 'fhd4', 'fhd5', 'fhd7', 'fhd8', 'fhd9'), 0.7, use_fallback):
+            config.state.last_simple_action_hit = now_ts
             status_var.set("● 스페이스바 이미지 인식")
             pydirectinput.press('space')
             time.sleep(random.uniform(*config.DELAY_SHORT))
-        elif any(find_image(f"images/{img}.png", 0.7) for img in ['fhds', 'fhdskip']):
+        elif _match_simple_group(frame, ('fhds', 'fhdskip'), 0.7, use_fallback):
+            config.state.last_simple_action_hit = now_ts
             status_var.set("● S 이미지 인식")
             pydirectinput.press('s')
             time.sleep(random.uniform(*config.DELAY_MIDDLE))
-        elif any(find_image(f"images/{img}.png", 0.85) for img in ['fhdesc', 'fhdesc2']):
+        elif _match_simple_group(frame, ('fhdesc', 'fhdesc2'), 0.85, use_fallback):
+            config.state.last_simple_action_hit = now_ts
             status_var.set("● ESC 이미지 인식")
             pydirectinput.press('esc')
             time.sleep(random.uniform(*config.DELAY_SHORT))
         elif is_change and change_succes is None:
+            config.state.last_simple_action_hit = now_ts
             status_var.set("● 전술변경")
             c_value = push_settings['tactics'].get()
             pydirectinput.press(c_value)
@@ -522,12 +587,15 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
             api.poll_remote_commands(status_var)
             raw_tier = config.state.current_tier or labels['tier'].get()
             valid_tier = raw_tier if raw_tier and raw_tier.replace(" ", "") not in ("측정중", "미확인") else None
+            is_non_champ_hb = bool(valid_tier) and "챔피언스" not in valid_tier and config.state.non_champ_streak >= 2
             api.report_live_status(
                 running=config.state.is_active,
                 status_text=status_var.get(),
                 current_tier=valid_tier,
                 current_point=config.state.current_point,
                 current_rank=config.state.current_rank,
+                promotion_points_left=config.state.promotion_points_left,
+                clear_rank_and_point=is_non_champ_hb,
                 live_my_score=config.state.live_my_score,
                 live_opp_score=config.state.live_opp_score,
                 match_time_text=config.state.live_match_time,
@@ -549,6 +617,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
             is_lobby = find_image(config.IMG_LOBBY, 0.7)
             if is_lobby:
                 #log_debug("로비 인식 성공")
+                config.state.last_simple_action_hit = time.time()
                 check_score = change_succes = None
                 config.state.tactics_changed = False
                 config.state.gk_sub_pending = False
@@ -649,6 +718,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
             is_finish = find_image(config.IMG_FINISH, 0.7)
             if is_finish:
                 #log_debug("경기 종료 인식 성공")
+                config.state.last_simple_action_hit = time.time()
                 config.state.live_my_score = None
                 config.state.live_opp_score = None
                 config.state.live_match_time = None

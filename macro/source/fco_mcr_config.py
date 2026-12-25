@@ -61,10 +61,25 @@ SEARCH_FHD6 = (1422, 972, 243, 84) # 다음
 SEARCH_FHD7 = () # 확인 ------------- 일단 제외
 SEARCH_FHD8 = () #준비완료
 SEARCH_FHD9 = () # 확인 ------------- 일단 제외
-SEARCH_FHDESC = (1536, 990, 72, 54) 
-SEARCH_FHDESC2 = (1536, 990, 72, 54)
-SEARCH_FHS = (1747, 1008, 66, 48)
-SEARCH_FHSKIP = (1416, 1015, 72, 54) 
+SEARCH_FHDESC = (1516, 970, 112, 94)   # 여유 마진 확대 (±37 / ±28px)
+SEARCH_FHDESC2 = (1516, 970, 112, 94)  # 여유 마진 확대 (±39 / ±35px)
+SEARCH_FHS = (1727, 988, 106, 88)      # 여유 마진 확대 (±39 / ±31px)
+SEARCH_FHSKIP = (1396, 995, 112, 85)   # 여유 마진 확대 (±35 / ±30px)
+
+# [process_simple_actions 전용 region 매핑 - 로비/경기시작은 전체 화면 탐색 유지]
+SIMPLE_ACTION_REGIONS = {
+    'fhd2': None,
+    'fhd4': SEARCH_FHD4,
+    'fhd5': SEARCH_FHD5,
+    'fhd7': None,
+    'fhd8': None,
+    'fhd9': None,
+    'fhds': SEARCH_FHS,
+    'fhdskip': SEARCH_FHSKIP,
+    'fhdesc': SEARCH_FHDESC,
+    'fhdesc2': SEARCH_FHDESC2,
+}
+SIMPLE_ACTION_FALLBACK_SEC = 15.0  # 연속 미인식 시 1회 전체 화면 안전망 탐색 주기
 
 # --- [3. 상태 관리(State Management) 객체화] ---
 class MacroState:
@@ -94,6 +109,10 @@ class MacroState:
         self.current_tier = ""
         self.current_point = None
         self.current_rank = None
+        self.promotion_points_left = None
+        self.non_champ_streak = 0
+        self.last_simple_action_hit = time.time()
+        self.last_simple_fallback_ts = 0.0
         self.live_my_score = None
         self.live_opp_score = None
         self.live_match_time = None
