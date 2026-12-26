@@ -28,7 +28,14 @@ _worker_started = False
 _accumulated = []          # [{"minute": "13'", "playerName": "즐라탄"}, ...]
 _seen_keys = set()         # {(player_norm, minute_norm)}
 _my_players_map = {}       # {공백제거명: 표시명} (fco_settings.json의 my_players 선택 설정)
+_my_players_jamo = {}      # {공백제거명: 한글자모분해문자열}
 _my_players_loaded = False
+_HANGUL_CHOSEONG = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+_HANGUL_JUNGSEONG = "ㅏㅐㅑㅒㅓㅔㅕㅖㅗㅘㅙㅚㅛㅜㅝㅞㅟㅠㅡㅢㅣ"
+_HANGUL_JONGSEONG = (
+    "", "ㄱ", "ㄲ", "ㄳ", "ㄴ", "ㄵ", "ㄶ", "ㄷ", "ㄹ", "ㄺ", "ㄻ", "ㄼ", "ㄽ", "ㄾ", "ㄿ", "ㅀ",
+    "ㅁ", "ㅂ", "ㅄ", "ㅅ", "ㅆ", "ㅇ", "ㅈ", "ㅊ", "ㅋ", "ㅌ", "ㅍ", "ㅎ",
+)
 _last_queued_ts = 0.0
 _last_diag_ts = 0.0
 _MIN_REQUEUE_SEC = 2.5
@@ -96,10 +103,28 @@ def _parse_minutes(raw):
     return result
 
 
+def _to_jamo(text):
+    """한글 완성형 글자를 초성·중성·종성 자모 문자열로 분해합니다."""
+    out = []
+    for ch in text:
+        code = ord(ch)
+        if 0xAC00 <= code <= 0xD7A3:
+            v = code - 0xAC00
+            out.append(_HANGUL_CHOSEONG[v // 588])
+            out.append(_HANGUL_JUNGSEONG[(v % 588) // 28])
+            jong = v % 28
+            if jong:
+                out.append(_HANGUL_JONGSEONG[jong])
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _reload_my_players():
     """fco_settings.json의 선택 항목 'my_players' 목록을 메모리에 로드합니다."""
-    global _my_players_map, _my_players_loaded
+    global _my_players_map, _my_players_jamo, _my_players_loaded
     mapping = {}
+    jamo_map = {}
     try:
         cfg = config.load_config() or {}
         players = cfg.get("my_players") or []
@@ -109,14 +134,17 @@ def _reload_my_players():
                 key = re.sub(r"\s+", "", label)
                 if key:
                     mapping[key] = label
+                    jamo_map[key] = _to_jamo(key)
     except Exception:
         mapping = {}
+        jamo_map = {}
     _my_players_map = mapping
+    _my_players_jamo = jamo_map
     _my_players_loaded = True
 
 
 def _match_my_player(name):
-    """my_players 설정이 있을 때만 유사도 매칭으로 오타를 보정합니다 (미설정 시 원본 유지)."""
+    """my_players 설정이 있을 때만 유사도(글자 → 한글 자모) 매칭으로 오타를 보정합니다 (미설정 시 원본 유지)."""
     if not name:
         return ""
     if not _my_players_loaded:
@@ -129,6 +157,21 @@ def _match_my_player(name):
     matches = difflib.get_close_matches(compact, list(_my_players_map.keys()), n=1, cutoff=0.45)
     if matches:
         return _my_players_map[matches[0]]
+    # 보조: 완성형 유사도가 낮을 때(예: '뽀트리트노페초레' vs '파트리크비에이라')
+    # 길이 차이가 1 이내이고 1·2위 점수 차가 충분한 경우에만 자모 유사도로 보정합니다.
+    if len(compact) >= 3:
+        compact_jamo = _to_jamo(compact)
+        scored = []
+        for key, key_jamo in _my_players_jamo.items():
+            if abs(len(compact) - len(key)) > 1:
+                continue
+            scored.append((difflib.SequenceMatcher(None, compact_jamo, key_jamo).ratio(), key))
+        if scored:
+            scored.sort(reverse=True)
+            best_score, best_key = scored[0]
+            second_score = scored[1][0] if len(scored) > 1 else 0.0
+            if best_score >= 0.42 and (best_score - second_score) >= 0.08:
+                return _my_players_map[best_key]
     return name
 
 
