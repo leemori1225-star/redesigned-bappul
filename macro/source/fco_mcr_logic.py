@@ -657,7 +657,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
 
             # 2.5. 연장 키퍼 교체 대기/진행 중일 때는 단순 액션(Space/ESC) 건너뛰기
             if config.state.gk_sub_pending:
-                if find_image(config.IMG_FINISH, 0.7):
+                if find_image(config.IMG_FINISH, 0.7, region=config.REGION_FINISH):
                     config.state.gk_sub_pending = False
                     config.state.gk_sub_done = False
                 else:
@@ -729,7 +729,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             log_error("키퍼 교체 트리거 체크", e)
 
             # 4. 경기 종료 상태 인식 및 처리
-            is_finish = find_image(config.IMG_FINISH, 0.7)
+            is_finish = find_image(config.IMG_FINISH, 0.7, region=config.REGION_FINISH)
             if is_finish:
                 #log_debug("경기 종료 인식 성공")
                 config.state.last_simple_action_hit = time.time()
