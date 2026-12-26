@@ -116,7 +116,7 @@ export default function DashboardTab({ data }) {
                     </div>
                   ))
                 ) : (
-                  <div className="card-subtitle">기록 없음</div>
+                  <div className="card-subtitle">측정안함</div>
                 )}
               </div>
             </div>

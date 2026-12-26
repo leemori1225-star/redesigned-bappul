@@ -1,6 +1,6 @@
 import pyautogui, pydirectinput, time, random, requests, subprocess, cv2, psutil, pytesseract, traceback
 from datetime import datetime
-from fco_mcr_score import get_live_score, is_check_score, read_match_time, recognize_score, capture_unrecognized_images
+from fco_mcr_score import get_live_score, is_check_score, read_match_time, read_opp_nickname, recognize_score, capture_unrecognized_images
 from fco_mcr_common import find_image, capture_gray_frame, find_image_in_frame
 import fco_mcr_config as config
 import fco_mcr_api as api
@@ -355,6 +355,7 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
                 point_after=config.state.current_point if is_champ_tier else None,
                 rank_after=config.state.current_rank if is_champ_tier else None,
                 promotion_points_left=None if is_champ_tier else config.state.promotion_points_left,
+                opponent_nickname=config.state.opp_nickname,
                 my_scorers=scorers.get_my_scorers(),
                 earned_fc=match_fc,
                 is_pk=is_pk,
@@ -610,6 +611,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 live_my_score=config.state.live_my_score,
                 live_opp_score=config.state.live_opp_score,
                 match_time_text=config.state.live_match_time,
+                opp_nickname=config.state.opp_nickname,
                 live_my_scorers=scorers.get_my_scorers() if config.state.live_my_score else None,
                 force=False,
             )
@@ -636,10 +638,12 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 config.state.gk_sub_pending = False
                 config.state.gk_sub_done = False
                 config.state.gk_sub_requested_at = 0.0
-                if config.state.live_my_score is not None or config.state.live_opp_score is not None or config.state.live_match_time is not None:
+                if config.state.live_my_score is not None or config.state.live_opp_score is not None or config.state.live_match_time is not None or config.state.opp_nickname is not None:
                     config.state.live_my_score = None
                     config.state.live_opp_score = None
                     config.state.live_match_time = None
+                    config.state.opp_nickname = None
+                    config.state.opp_nickname_checked = False
                     api.report_live_status(
                         running=config.state.is_active,
                         status_text="● 로비 대기",
@@ -679,8 +683,16 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                         if match_time and match_time != config.state.live_match_time:
                             config.state.live_match_time = match_time
                             time_changed = True
+                    opp_changed = False
+                    if not config.state.opp_nickname_checked:
+                        config.state.opp_nickname_checked = True
+                        opp_nick = read_opp_nickname()
+                        if opp_nick:
+                            config.state.opp_nickname = opp_nick
+                            opp_changed = True
+                            log_debug(f"상대 닉네임 인식(참고용): {opp_nick}")
                     prev_pair = (config.state.live_my_score, config.state.live_opp_score)
-                    if prev_pair != (my_live, opp_live) or time_changed:
+                    if prev_pair != (my_live, opp_live) or time_changed or opp_changed:
                         config.state.live_my_score = my_live
                         config.state.live_opp_score = opp_live
                         api.report_live_status(
@@ -689,6 +701,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             current_tier=valid_tier,
                             current_point=config.state.current_point,
                             current_rank=config.state.current_rank,
+                            opp_nickname=config.state.opp_nickname,
                             live_my_score=my_live,
                             live_opp_score=opp_live,
                             match_time_text=config.state.live_match_time,
@@ -749,6 +762,8 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                     config.state.is_active = config.state.is_running = False
                     break # 예약 종료 시 루프 탈출
                 scorers.reset_scorers()
+                config.state.opp_nickname = None
+                config.state.opp_nickname_checked = False
                 continue # 결과 기록 후 루프 처음으로
 
             # 5. 기타 단순 액션 처리 (버튼 클릭 등)

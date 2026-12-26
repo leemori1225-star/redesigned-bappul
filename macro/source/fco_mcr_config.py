@@ -52,6 +52,7 @@ PK_OPP_SCORE_AREA = (1020, 230, 65, 40)
 POINT_AREA = (360, 380, 186, 86)
 IN_MY_SCORE_AREA = (320, 93, 40, 40)
 IN_OPP_SCORE_AREA = (356, 96, 40, 40)
+IN_OPP_NICK_AREA = (412, 104, 178, 22) # 상단 스코어보드 상대 닉네임 (참고용 1회 OCR)
 IN_GAME_TIME_AREA = (609, 96, 107, 39)
 
 # [연장 키퍼 교체 좌표/영역 - 1920x1080 창모드 최대화 & 교체 4명 기준]
@@ -129,6 +130,8 @@ class MacroState:
         self.live_my_score = None
         self.live_opp_score = None
         self.live_match_time = None
+        self.opp_nickname = None
+        self.opp_nickname_checked = False
         self.gk_sub_pending = False
         self.gk_sub_done = False
         self.gk_sub_requested_at = 0.0

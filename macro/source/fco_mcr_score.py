@@ -33,6 +33,27 @@ def get_live_score():
         return None
 
 
+def read_opp_nickname(region=None):
+    """상단 스코어보드 상대 닉네임(참고용)을 경기당 1회 OCR로 읽어 trim 처리 후 반환합니다."""
+    try:
+        pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
+        target_region = region or config.IN_OPP_NICK_AREA
+        img = pyautogui.screenshot(region=target_region).convert('L')
+        arr = np.array(img)
+        arr = cv2.resize(arr, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+        _, bw = cv2.threshold(arr, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        bw = cv2.copyMakeBorder(255 - bw, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
+        raw = pytesseract.image_to_string(bw, lang='kor+eng', config='--psm 7 --oem 3')
+        cleaned = raw.strip(" \t\r\n|[](){}")
+        # 한글 글자 사이 Tesseract 공백 제거 + 양끝 trim
+        cleaned = re.sub(r"\s+", "", cleaned).strip()
+        if not cleaned or len(cleaned) > 30:
+            return None
+        return cleaned
+    except Exception:
+        return None
+
+
 def read_match_time(region=None):
     """인게임 경기 시간 영역을 OCR로 읽어 '45:12' 같은 문자열을 반환합니다."""
     try:

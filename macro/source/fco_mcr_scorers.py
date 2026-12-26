@@ -81,8 +81,8 @@ def _parse_minutes(raw):
     if not raw:
         return []
     text = str(raw).strip()
-    # OCR에서 '+'가 누락돼 '45 1', '90 2'처럼 공백으로 붙은 추가시간을 '45+1'로 복원 (쉼표 구분 멀티골은 유지)
-    text = re.sub(r"\b(45|90|105|120)\s+([1-9]|1[0-2])(?=\D|$)", r"\1+\2", text)
+    # OCR에서 '+'가 공백/따옴표/쉼표/온점으로 오인식된 추가시간('45 1', "45', 1'", "105.1'")을 '45+1'로 복원
+    text = re.sub(r"\b(45|90|105|120)[\s',.;:]+([1-9]|1[0-2])(?=\D|$)", r"\1+\2", text)
     tokens = re.findall(r"(\d{1,3}(?:\+\d{1,2})?)", text)
     result = []
     for tok in tokens:
@@ -198,6 +198,10 @@ def parse_scorers_from_strip(gray_strip):
     return entries
 
 
+_STOPPAGE_BASES = {"45'", "90'", "105'", "120'"}
+_STOPPAGE_EXTRAS = {f"{i}'" for i in range(1, 10)}
+
+
 def _merge_scorers(new_entries, max_count=None):
     with _lock:
         for item in new_entries:
@@ -207,6 +211,21 @@ def _merge_scorers(new_entries, max_count=None):
             minute = item.get("minute")
             if not name or not minute:
                 continue
+            # 같은 선수가 '45'/'90'/'105'/'120' + '1'~'9'로 쪼개져 들어오면 추가시간(예: 45+1', 105+1')으로 병합
+            if minute in _STOPPAGE_EXTRAS:
+                merged_idx = None
+                for i, existing in enumerate(_accumulated):
+                    if existing["playerName"] == name and existing["minute"] in _STOPPAGE_BASES:
+                        merged_idx = i
+                        break
+                if merged_idx is not None:
+                    base_min = _accumulated[merged_idx]["minute"][:-1]
+                    extra_min = minute[:-1]
+                    new_min = f"{base_min}+{extra_min}'"
+                    _seen_keys.discard((name, _accumulated[merged_idx]["minute"]))
+                    _accumulated[merged_idx]["minute"] = new_min
+                    _seen_keys.add((name, new_min))
+                    continue
             key = (name, minute)
             if key in _seen_keys:
                 continue
