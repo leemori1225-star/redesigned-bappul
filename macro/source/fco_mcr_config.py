@@ -75,20 +75,18 @@ SEARCH_FHD5 = (642, 626, 290, 126) # 선택완료
 SEARCH_FHD6 = (1422, 972, 243, 84) # 다음
 SEARCH_FHD7 = () # 확인 ------------- 일단 제외
 SEARCH_FHD8 = () #준비완료
-SEARCH_FHD9 = () # 확인 ------------- 일단 제외
+SEARCH_FHD9 = (1440, 979, 265, 98) # 확인 → (확인1.png 실측 기반, fhd7 중복 제거)
 SEARCH_FHDESC = (1516, 970, 112, 94)   # 여유 마진 확대 (±37 / ±28px)
 SEARCH_FHDESC2 = (1516, 970, 112, 94)  # 여유 마진 확대 (±39 / ±35px)
 SEARCH_FHS = (1727, 988, 106, 88)      # 여유 마진 확대 (±39 / ±31px)
 SEARCH_FHSKIP = (1396, 995, 112, 85)   # 여유 마진 확대 (±35 / ±30px)
 
-# [process_simple_actions 전용 region 매핑 - 로비/경기시작은 전체 화면 탐색 유지]
+# [process_simple_actions 전용 region 매핑 - 로비 확인(click1)만 전체 화면 탐색 유지]
 SIMPLE_ACTION_REGIONS = {
-    'fhd2': None,
     'fhd4': SEARCH_FHD4,
     'fhd5': SEARCH_FHD5,
-    'fhd7': None,
     'fhd8': None,
-    'fhd9': None,
+    'fhd9': SEARCH_FHD9,
     'fhds': SEARCH_FHS,
     'fhdskip': SEARCH_FHSKIP,
     'fhdesc': SEARCH_FHDESC,

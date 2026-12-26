@@ -552,8 +552,8 @@ def process_simple_actions(status_var, check_score, change_succes, push_settings
         # 내 팀 득점자 앵커 체크 (백그라운드 OCR - 메인 루프 지연 없음)
         scorers.check_and_queue_scorers(frame, my_score=config.state.live_my_score)
         
-        # 키 입력 체크 (루프당 캡처 1회 + region 슬라이싱)
-        if _match_simple_group(frame, ('fhd2', 'fhd4', 'fhd5', 'fhd7', 'fhd8', 'fhd9'), 0.7, use_fallback):
+        # 키 입력 체크 (루프당 캡처 1회 + region 슬라이싱, fhd2/fhd7 제거)
+        if _match_simple_group(frame, ('fhd4', 'fhd5', 'fhd8', 'fhd9'), 0.7, use_fallback):
             config.state.last_simple_action_hit = now_ts
             status_var.set("● 스페이스바 이미지 인식")
             pydirectinput.press('space')
