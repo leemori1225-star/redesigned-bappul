@@ -277,7 +277,7 @@ def process_lobby(labels, status_var, push_settings, push_active):
             x, y = pyautogui.center(popup1_box)
             pyautogui.click(x, y)
         else:
-            popup2_box = find_image(config.IMG_POPUP_2, 0.85)
+            popup2_box = find_image(config.IMG_POPUP_2, 0.85, region=config.SEARCH_FHD3)
             if popup2_box:
                 x, y = pyautogui.center(popup2_box)
                 pyautogui.click(x, y)
@@ -547,7 +547,7 @@ def process_simple_actions(status_var, check_score, change_succes, push_settings
             config.state.last_simple_fallback_ts = now_ts
 
         # 전술 변경 체크
-        is_change = find_image_in_frame(frame, config.IMG_TACTICS, 0.7) if check_score else None
+        is_change = find_image_in_frame(frame, config.IMG_TACTICS, 0.7, region=config.REGION_TACTICS) if check_score else None
 
         # 내 팀 득점자 앵커 체크 (백그라운드 OCR - 메인 루프 지연 없음)
         scorers.check_and_queue_scorers(frame, my_score=config.state.live_my_score)

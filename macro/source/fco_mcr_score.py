@@ -9,8 +9,13 @@ import re
 def get_live_score():
     """인게임 실시간 스코어를 이미지 매칭으로 판독하여 (내 점수, 상대 점수) 튜플을 반환합니다."""
     try:
-        # 1. 인게임 화면인지 먼저 체크
-        ingame_check = pyautogui.locateOnScreen(config.IMG_INGAME, confidence=0.7, grayscale=True)
+        # 1. 인게임 화면인지 먼저 체크 (좁은 region으로 CPU 절약)
+        ingame_check = pyautogui.locateOnScreen(
+            config.IMG_INGAME,
+            confidence=0.7,
+            grayscale=True,
+            region=config.REGION_INGAME,
+        )
         if not ingame_check:
             # 인게임 이미지를 못 찾으면 조용히 넘어감 (로그 도배 방지)
             return None
