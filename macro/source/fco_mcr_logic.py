@@ -441,13 +441,16 @@ def _press_key_hold(key, hold_sec=0.15):
     pydirectinput.keyUp(key)
 
 def _parse_match_minute(time_text):
-    """'110:23', \"112'\", '120:00+1' 같은 문자열에서 분(int)을 추출합니다."""
+    """'110:23', \"112'\", '120:00+1' 같은 문자열에서 유효 분(0~120)을 추출합니다."""
     if not time_text:
         return None
     m = re.match(r"^\s*(\d{1,3})(?::\d{2}|')", str(time_text))
     if not m:
         return None
-    return int(m.group(1))
+    minute = int(m.group(1))
+    if minute > 120:
+        return None
+    return minute
 
 def process_gk_substitution(status_var):
     """연장 무승부 시 포메이션 화면 진입을 대기한 뒤 선발 GK <-> 교체 4번째 GK를 교체합니다."""
@@ -725,13 +728,13 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                         except Exception as e:
                             log_error("전술 점수차 체크", e)
 
-                    # 3.5. 연장 무승부 키퍼 교체 트리거 (설정 시간 이상 ~ 119분, 1경기 1회)
+                    # 3.5. 연장 무승부 키퍼 교체 트리거 (설정 시간 ~ 120분, 1경기 1회)
                     if push_active['use_gk_sub'].get() and not config.state.gk_sub_done and not config.state.gk_sub_pending:
                         try:
                             gk_min_raw = str(push_settings['gk_sub_minute'].get()).strip()
                             target_gk_min = int(gk_min_raw) if gk_min_raw.isdigit() else 110
                             cur_min = _parse_match_minute(config.state.live_match_time)
-                            if my_live == opp_live and cur_min is not None and target_gk_min <= cur_min <= 119:
+                            if my_live == opp_live and cur_min is not None and target_gk_min <= cur_min <= 120:
                                 _press_key_hold('esc', 0.30)
                                 config.state.gk_sub_pending = True
                                 config.state.gk_sub_requested_at = time.time()

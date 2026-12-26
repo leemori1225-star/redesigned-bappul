@@ -110,12 +110,18 @@ def read_match_time(region=None):
         if not raw:
             return None
 
-        m = re.search(r"(\d{1,3}:\d{2}(?:\+\d{1,2})?)", raw)
+        m = re.search(r"(\d{1,3}):(\d{2})(\+\d{1,2})?", raw)
         if m:
-            return m.group(1)
+            minute = int(m.group(1))
+            sec = int(m.group(2))
+            if 0 <= minute <= 120 and 0 <= sec <= 59:
+                return m.group(0)
+            return None
         m_min = re.search(r"(\d{1,3})'", raw)
         if m_min:
-            return f"{m_min.group(1)}'"
+            minute = int(m_min.group(1))
+            if 0 <= minute <= 120:
+                return f"{minute}'"
         return None
     except Exception:
         return None
