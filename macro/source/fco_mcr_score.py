@@ -34,60 +34,106 @@ def get_live_score():
 
 
 def read_opp_nickname(region=None):
-    """상단 스코어보드 상대 닉네임(참고용)을 경기당 1회 OCR로 읽어 정리 후 반환합니다."""
+    """상단 스코어보드 상대 닉네임(참고용)을 경기당 1회 OCR로 읽습니다.
+
+    순수 한글은 kor+eng 결과를 그대로 사용하고, 순수 영문/숫자는 eng 전용으로 재판독합니다.
+    한글+영문 혼합 닉네임은 4x+Otsu 반전 이미지의 세로 빈 열 기준으로 폭별 스팬을 분리해
+    한글(kor) / 영문·숫자(eng) 전용 --psm 7로 읽으며, 한글 수가 줄어들면 원본 결과로 폴백합니다.
+    """
     try:
         pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
         target_region = region or config.IN_OPP_NICK_AREA
 
-        # 1. 이미지 캡처
+        # 1. 이미지 캡처 및 4x 확대 + 블러 + Otsu 이진화 + 반전
         img = pyautogui.screenshot(region=target_region).convert('L')
         arr = np.array(img)
-
-        # 2. 이미지 확대 (4배)
-        arr = cv2.resize(
-            arr,
-            None,
-            fx=4.0,
-            fy=4.0,
-            interpolation=cv2.INTER_CUBIC,
-        )
-
-        # 3. 노이즈 제거
+        arr = cv2.resize(arr, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
         arr = cv2.GaussianBlur(arr, (3, 3), 0)
+        _, bw = cv2.threshold(arr, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        inv = 255 - bw
+        padded = cv2.copyMakeBorder(inv, 25, 25, 25, 25, cv2.BORDER_CONSTANT, value=255)
 
-        # 4. Otsu 이진화
-        _, bw = cv2.threshold(
-            arr,
-            0,
-            255,
-            cv2.THRESH_BINARY + cv2.THRESH_OTSU,
+        def _clean_nick(s):
+            s = re.sub(r'\s+', '', (s or '').strip())
+            return re.sub(r'[^가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9]', '', s)
+
+        def _count_kor(s):
+            return len(re.findall(r'[가-힣]', s))
+
+        ke_cfg = '--psm 7 --oem 3 -c preserve_interword_spaces=0'
+        kor_cfg = '--psm 7 --oem 3 -c preserve_interword_spaces=0'
+        eng_cfg = (
+            '--psm 7 --oem 3 -c preserve_interword_spaces=0 '
+            '-c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
         )
 
-        # 5. 글자 반전 및 테두리 추가
-        bw = 255 - bw
-        bw = cv2.copyMakeBorder(
-            bw,
-            25, 25, 25, 25,
-            cv2.BORDER_CONSTANT,
-            value=255,
-        )
+        # 2. 1차 전체 라인 OCR (kor+eng)
+        raw_ke = pytesseract.image_to_string(padded, lang='kor+eng', config=ke_cfg).strip()
+        ke_clean = _clean_nick(raw_ke)
+        ke_kor_cnt = _count_kor(ke_clean)
 
-        # 6. OCR
-        raw = pytesseract.image_to_string(
-            bw,
-            lang='kor+eng',
-            config='--psm 7 --oem 3 -c preserve_interword_spaces=0',
-        )
+        # 순수 한글(영문/숫자/오인식 기호 없음) -> 즉시 반환
+        if ke_clean and not re.search(r'[0-9a-zA-Z*{}\[\]<>《》|+_\\/~`^@#$%『』]', raw_ke):
+            result = ke_clean
+        # 한글이 전혀 없음(순수 영문/숫자) -> eng 전용 재판독
+        elif ke_kor_cnt == 0:
+            raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
+            result = _clean_nick(raw_e) or ke_clean
+        else:
+            # 3. 한글 + 영문/숫자 혼합: 세로 빈 열 기준으로 스팬 분리 후 언어별 --psm 7 판독
+            result = ke_clean
+            ink = (inv == 0).astype(np.uint8)
+            col_sum = ink.sum(axis=0)
+            runs = []
+            in_run = False
+            start = 0
+            for i, v in enumerate(col_sum):
+                if v > 0 and not in_run:
+                    start = i
+                    in_run = True
+                elif v == 0 and in_run:
+                    runs.append((start, i))
+                    in_run = False
+            if in_run:
+                runs.append((start, len(col_sum)))
+            runs = [(a, b) for a, b in runs if (b - a) >= 4 and int(ink[:, a:b].sum()) >= 20]
 
-        # 7. 문자열 정리
-        cleaned = raw.strip()
-        cleaned = re.sub(r'\s+', '', cleaned)
-        cleaned = re.sub(r'[^가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9]', '', cleaned)
+            if runs and len(runs) <= 24:
+                spans = []
+                for a, b in runs:
+                    kind = 'kor' if (b - a) >= 44 else 'eng'
+                    if spans and spans[-1]['kind'] == kind:
+                        spans[-1]['x1'] = b
+                    else:
+                        spans.append({'kind': kind, 'x0': a, 'x1': b})
 
-        if not cleaned or len(cleaned) > 30:
+                if len(spans) == 1:
+                    if spans[0]['kind'] == 'eng':
+                        raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
+                        result = _clean_nick(raw_e) or ke_clean
+                else:
+                    parts = []
+                    for sp in spans:
+                        sub = cv2.copyMakeBorder(
+                            inv[:, sp['x0']:sp['x1']], 20, 20, 20, 20,
+                            cv2.BORDER_CONSTANT, value=255,
+                        )
+                        if sp['kind'] == 'kor':
+                            t = _clean_nick(pytesseract.image_to_string(sub, lang='kor', config=kor_cfg))
+                        else:
+                            t = _clean_nick(pytesseract.image_to_string(sub, lang='eng', config=eng_cfg))
+                        if not t:
+                            t = _clean_nick(pytesseract.image_to_string(sub, lang='kor+eng', config=ke_cfg))
+                        parts.append(t)
+                    hybrid = _clean_nick(''.join(parts))
+                    # 안전장치: 분리 과정에서 한글 음절이 깨져 한글 개수가 줄어들면 원본 kor+eng 결과 유지
+                    if hybrid and _count_kor(hybrid) >= ke_kor_cnt:
+                        result = hybrid
+
+        if not result or len(result) > 30:
             return None
 
-        return cleaned
+        return result
     except Exception as e:
         if config.DEBUG_MODE:
             print(f"닉네임 OCR 오류: {e}")
