@@ -34,23 +34,63 @@ def get_live_score():
 
 
 def read_opp_nickname(region=None):
-    """상단 스코어보드 상대 닉네임(참고용)을 경기당 1회 OCR로 읽어 trim 처리 후 반환합니다."""
+    """상단 스코어보드 상대 닉네임(참고용)을 경기당 1회 OCR로 읽어 정리 후 반환합니다."""
     try:
         pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
         target_region = region or config.IN_OPP_NICK_AREA
+
+        # 1. 이미지 캡처
         img = pyautogui.screenshot(region=target_region).convert('L')
         arr = np.array(img)
-        arr = cv2.resize(arr, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
-        _, bw = cv2.threshold(arr, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        bw = cv2.copyMakeBorder(255 - bw, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
-        raw = pytesseract.image_to_string(bw, lang='kor+eng', config='--psm 7 --oem 3')
-        cleaned = raw.strip(" \t\r\n|[](){}")
-        # 한글 글자 사이 Tesseract 공백 제거 + 양끝 trim
-        cleaned = re.sub(r"\s+", "", cleaned).strip()
+
+        # 2. 이미지 확대 (4배)
+        arr = cv2.resize(
+            arr,
+            None,
+            fx=4.0,
+            fy=4.0,
+            interpolation=cv2.INTER_CUBIC,
+        )
+
+        # 3. 노이즈 제거
+        arr = cv2.GaussianBlur(arr, (3, 3), 0)
+
+        # 4. Otsu 이진화
+        _, bw = cv2.threshold(
+            arr,
+            0,
+            255,
+            cv2.THRESH_BINARY + cv2.THRESH_OTSU,
+        )
+
+        # 5. 글자 반전 및 테두리 추가
+        bw = 255 - bw
+        bw = cv2.copyMakeBorder(
+            bw,
+            25, 25, 25, 25,
+            cv2.BORDER_CONSTANT,
+            value=255,
+        )
+
+        # 6. OCR
+        raw = pytesseract.image_to_string(
+            bw,
+            lang='kor+eng',
+            config='--psm 7 --oem 3 -c preserve_interword_spaces=0',
+        )
+
+        # 7. 문자열 정리
+        cleaned = raw.strip()
+        cleaned = re.sub(r'\s+', '', cleaned)
+        cleaned = re.sub(r'[^가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9]', '', cleaned)
+
         if not cleaned or len(cleaned) > 30:
             return None
+
         return cleaned
-    except Exception:
+    except Exception as e:
+        if config.DEBUG_MODE:
+            print(f"닉네임 OCR 오류: {e}")
         return None
 
 
