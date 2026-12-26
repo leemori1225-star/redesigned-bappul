@@ -1,12 +1,14 @@
 import time
 import json
 import os
+import sys
 from datetime import datetime
 
 # --- [1. 매직 넘버 및 문자열 중앙화 (Constants)] ---
 DEBUG_MODE = True
 TESSERACT_PATH = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
-CONFIG_FILE = "fco_settings.json"
+BASE_DIR = os.path.dirname(os.path.abspath(sys.executable)) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(BASE_DIR, "fco_settings.json")
 
 # 타이머 및 딜레이 설정
 DELAY_SHORT = (0.1, 0.3)
@@ -152,7 +154,7 @@ API_ENABLED = True
 REMOTE_ENABLED = True
 API_BASE_URL = "http://localhost:8080"
 API_KEY = "waggu-local-api-key-change-me"
-NICKNAME = "와꾸대장밥풀"
+NICKNAME = ""
 
 def load_config():
     if os.path.exists(CONFIG_FILE):
@@ -169,4 +171,4 @@ def reload():
     REMOTE_ENABLED = cfg.get("REMOTE_ENABLED", True)
     API_BASE_URL = cfg.get("API_BASE_URL", "http://localhost:8080")
     API_KEY = cfg.get("API_KEY", "waggu-local-api-key-change-me")
-    NICKNAME = cfg.get("NICKNAME", "와꾸대장밥풀")
+    NICKNAME = cfg.get("NICKNAME", "")

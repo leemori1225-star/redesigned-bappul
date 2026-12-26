@@ -117,18 +117,29 @@ public class AuthService {
     }
 
     public void requireMacroApiKey(String apiKeyHeader) {
+        requireMacroApiKeyForNickname(apiKeyHeader, null);
+    }
+
+    public UserAccount requireMacroApiKeyForNickname(String apiKeyHeader, String nickname) {
         if (isBlank(apiKeyHeader)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "X-API-Key 헤더가 필요합니다.");
         }
         String key = apiKeyHeader.trim();
         if (key.equals(globalApiKey)) {
-            return;
+            return null;
         }
         UserAccount owner = userRepo.findByApiKey(key)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "유효하지 않은 API Key입니다."));
         if (!"APPROVED".equalsIgnoreCase(owner.getApprovalStatus())) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "관리자 승인되지 않은 계정의 API Key입니다.");
         }
+        if (!isBlank(nickname) && !owner.getNickname().equalsIgnoreCase(nickname.trim())) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "API Key 소유자(" + owner.getNickname() + ")와 요청 닉네임(" + nickname.trim() + ")이 일치하지 않습니다."
+            );
+        }
+        return owner;
     }
 
     private ApiDtos.AuthResponse createSession(UserAccount user) {

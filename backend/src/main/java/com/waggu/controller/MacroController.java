@@ -45,7 +45,7 @@ public class MacroController {
             @RequestHeader(value = "X-API-Key", required = false) String apiKey,
             @RequestBody ApiDtos.MatchCreateRequest request
     ) {
-        authService.requireMacroApiKey(apiKey);
+        authService.requireMacroApiKeyForNickname(apiKey, request != null ? request.nickname() : null);
         return statsService.recordMatch(request);
     }
 
@@ -54,7 +54,7 @@ public class MacroController {
             @RequestHeader(value = "X-API-Key", required = false) String apiKey,
             @RequestBody ApiDtos.LiveStatusUpdateRequest request
     ) {
-        authService.requireMacroApiKey(apiKey);
+        authService.requireMacroApiKeyForNickname(apiKey, request != null ? request.nickname() : null);
         return statsService.updateLiveStatus(request);
     }
 
@@ -64,7 +64,7 @@ public class MacroController {
             @RequestHeader(value = "X-API-Key", required = false) String apiKey,
             @RequestParam String nickname
     ) {
-        authService.requireMacroApiKey(apiKey);
+        authService.requireMacroApiKeyForNickname(apiKey, nickname);
         return commandRepo.findByNicknameAndStatusOrderByCreatedAtAsc(nickname.trim(), "PENDING").stream()
                 .map(CommandController::toDto)
                 .toList();
@@ -80,6 +80,7 @@ public class MacroController {
         authService.requireMacroApiKey(apiKey);
         RemoteCommand cmd = commandRepo.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "명령을 찾을 수 없습니다."));
+        authService.requireMacroApiKeyForNickname(apiKey, cmd.getNickname());
         String status = (request != null && request.status() != null && !request.status().isBlank())
                 ? request.status().trim().toUpperCase()
                 : "ACKED";
