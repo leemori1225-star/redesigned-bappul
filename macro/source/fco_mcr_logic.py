@@ -128,10 +128,10 @@ def process_lobby(labels, status_var, push_settings, push_active):
         corrections = {
             # 1. 챌린져 오타 방어
             "글던시": "챌린져", "글딘서": "챌린져", "글던세": "챌린져",
-            "글린서": "챌린져", "굴린서": "챌린져",
+            "글린서": "챌린져", "굴린서": "챌린져", "글린시": "챌린져",
             
             # 2. 1부/2부/3부 + 감독 뭉침 현상 방어
-            "두급득": "1부감독", "두급둑": "1부감독",  # 👈 '1부'가 '두'로 합체된 것을 강제 분리!
+            "두급득": "1부감독", "두급둑": "1부감독", "두급죽": "1부감독",  # 👈 '1부'가 '두'로 합체된 것을 강제 분리!
             "3우": "3부", "2우": "2부", "1우": "1부",
             "우급득": "부감독", "우급둑": "부감독", "우굽득": "부감독",
             
@@ -344,7 +344,8 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
             elif res_char == "D ": config.state.draws += 1
             else: config.state.losses += 1
 
-            # 서버 DB 저장 (비동기 큐 전송)
+            # 서버 DB 저장 (비동기 큐 전송) - 백그라운드 OCR 처리 중이면 최대 4초만 대기
+            scorers.wait_until_idle(timeout=4.0)
             is_champ_tier = "챔피언스" in (current_tier or "")
             api.report_match_result(
                 result_char=res_char,
@@ -453,6 +454,11 @@ def process_gk_substitution(status_var):
         # 1. 포메이션 화면 진입 여부 확인
         is_formation = find_image(config.IMG_GK_FORMATION, 0.75, region=config.REGION_GK_FORMATION)
         if not is_formation:
+            if not os.path.exists(config.IMG_GK_FORMATION):
+                log_error("키퍼 교체", f"템플릿 이미지 없음: {config.IMG_GK_FORMATION}")
+                config.state.gk_sub_pending = False
+                config.state.gk_sub_done = True
+                return
             elapsed = time.time() - config.state.gk_sub_requested_at
             if elapsed >= config.GK_SUB_WAIT_TIMEOUT_SEC:
                 log_debug("연장 키퍼 교체 대기 타임아웃 - 교체 종료")
@@ -713,11 +719,11 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             target_gk_min = int(gk_min_raw) if gk_min_raw.isdigit() else 110
                             cur_min = _parse_match_minute(config.state.live_match_time)
                             if my_live == opp_live and cur_min is not None and target_gk_min <= cur_min <= 119:
-                                _press_key_hold('esc', 0.15)
+                                _press_key_hold('esc', 0.30)
                                 config.state.gk_sub_pending = True
                                 config.state.gk_sub_requested_at = time.time()
                                 status_var.set(f"● 연장 키퍼 교체 예약 ({cur_min}분, ESC)")
-                                log_debug(f"연장 키퍼 교체 트리거: {my_live}:{opp_live}, {config.state.live_match_time} (기준 {target_gk_min}분)")
+                                log_debug(f"연장 키퍼 교체 트리거: {my_live}:{opp_live}, {config.state.live_match_time} (기준 {target_gk_min}분, hold=0.30s)")
                                 continue
                         except Exception as e:
                             log_error("키퍼 교체 트리거 체크", e)

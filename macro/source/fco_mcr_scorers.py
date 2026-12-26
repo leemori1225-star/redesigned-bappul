@@ -21,16 +21,17 @@ from fco_mcr_common import find_image_in_frame
 
 _lock = threading.Lock()
 _ocr_queue = Queue(maxsize=2)
+_idle_event = threading.Event()
+_idle_event.set()
 _worker_started = False
 
 _accumulated = []          # [{"minute": "13'", "playerName": "즐라탄"}, ...]
 _seen_keys = set()         # {(player_norm, minute_norm)}
 _my_players_map = {}       # {공백제거명: 표시명} (fco_settings.json의 my_players 선택 설정)
 _my_players_loaded = False
-_last_queued_score = -1
 _last_queued_ts = 0.0
 _last_diag_ts = 0.0
-_MIN_REQUEUE_SEC = 5.0
+_MIN_REQUEUE_SEC = 2.5
 _MIN_ROW1_BRIGHT_PX = 20
 _ANCHOR_CONFIDENCE = 0.70
 
@@ -76,10 +77,13 @@ def _clean_player_name(raw):
 
 
 def _parse_minutes(raw):
-    """\"55', 68'\", \"026'\", \"112'\" 등에서 선행 0을 제거한 유효 득점 분(1~135) 목록을 추출합니다."""
+    """\"55', 68'\", \"026'\", \"45+1'\", \"45 2'\" 등에서 선행 0을 제거한 유효 득점 분(1~135) 목록을 추출합니다."""
     if not raw:
         return []
-    tokens = re.findall(r"(\d{1,3}(?:\+\d{1,2})?)", str(raw))
+    text = str(raw).strip()
+    # OCR에서 '+'가 누락돼 '45 1', '90 2'처럼 공백으로 붙은 추가시간을 '45+1'로 복원 (쉼표 구분 멀티골은 유지)
+    text = re.sub(r"\b(45|90|105|120)\s+([1-9]|1[0-2])(?=\D|$)", r"\1+\2", text)
+    tokens = re.findall(r"(\d{1,3}(?:\+\d{1,2})?)", text)
     result = []
     for tok in tokens:
         parts = tok.split("+")
@@ -213,14 +217,14 @@ def _merge_scorers(new_entries, max_count=None):
 def _worker_loop():
     while True:
         try:
-            item = _ocr_queue.get(timeout=1.0)
+            gray_strip = _ocr_queue.get(timeout=1.0)
         except Empty:
+            _idle_event.set()
             continue
         try:
-            gray_strip, target_score = item
             entries = parse_scorers_from_strip(gray_strip)
             if entries:
-                _merge_scorers(entries, max_count=target_score)
+                _merge_scorers(entries)
                 if config.DEBUG_MODE:
                     print(f"[SCORER] 인식 완료: {_accumulated}")
             elif config.DEBUG_MODE:
@@ -228,15 +232,24 @@ def _worker_loop():
         except Exception as e:
             if config.DEBUG_MODE:
                 print(f"[SCORER OCR 오류]: {e}")
+        finally:
+            if _ocr_queue.empty():
+                _idle_event.set()
+
+
+def wait_until_idle(timeout=4.0):
+    """경기 종료 저장 직전, 처리 중인 백그라운드 OCR이 있으면 최대 timeout초만 대기합니다."""
+    if not getattr(config, "SCORER_OCR_ENABLED", False):
+        return
+    _idle_event.wait(timeout=timeout)
 
 
 def reset_scorers():
     """로비 진입 또는 경기 종료 시 누적 득점자 상태를 초기화하고 my_players를 다시 읽습니다."""
-    global _last_queued_score, _last_queued_ts
+    global _last_queued_ts
     with _lock:
         _accumulated.clear()
         _seen_keys.clear()
-        _last_queued_score = -1
         _last_queued_ts = 0.0
     _reload_my_players()
     while True:
@@ -244,6 +257,7 @@ def reset_scorers():
             _ocr_queue.get_nowait()
         except Empty:
             break
+    _idle_event.set()
 
 
 def get_my_scorers():
@@ -282,21 +296,17 @@ def _anchor_max_score(gray_frame):
 
 
 def check_and_queue_scorers(gray_frame=None, my_score=None):
-    """메인 루프에서 호출되는 초경량 앵커 확인 + 크롭 복사 함수 (OCR은 백그라운드 실행)."""
-    global _last_queued_score, _last_queued_ts, _last_diag_ts
+    """메인 루프에서 호출되는 초경량 앵커 확인 + 크롭 복사 함수 (OCR은 백그라운드 실행).
+
+    득점 직후 live_my_score가 아직 0/이전 값이어도 놓치지 않도록,
+    하단 스코어보드 실제 노출 + 득점자 줄 존재 여부만으로 즉시 캡처합니다.
+    """
+    global _last_queued_ts, _last_diag_ts
     if not getattr(config, "SCORER_OCR_ENABLED", False):
-        return False
-    if my_score is not None and my_score <= 0:
         return False
 
     now = time.time()
-    with _lock:
-        cur_count = len(_accumulated)
-    if my_score is not None and cur_count >= my_score:
-        return False
-    if my_score is not None and my_score == _last_queued_score and (now - _last_queued_ts) < _MIN_REQUEUE_SEC:
-        return False
-    if (now - _last_queued_ts) < 1.5:
+    if (now - _last_queued_ts) < _MIN_REQUEUE_SEC:
         return False
 
     try:
@@ -305,28 +315,22 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
 
         score_val = _anchor_max_score(gray_frame)
         if score_val is None:
-            if config.DEBUG_MODE and (now - _last_diag_ts) >= 15.0:
+            if config.DEBUG_MODE and (now - _last_diag_ts) >= 20.0:
                 _last_diag_ts = now
                 print(f"[SCORER] 앵커 이미지 없음: {config.IMG_SCORER_ANCHOR}")
             return False
 
         if score_val < _ANCHOR_CONFIDENCE:
-            if config.DEBUG_MODE and (now - _last_diag_ts) >= 15.0:
-                _last_diag_ts = now
-                print(f"[SCORER] 앵커 미감지 (score={score_val:.3f} < {_ANCHOR_CONFIDENCE}, my_score={my_score})")
             return False
 
         # 하단 스코어보드(흰 점수판 + 좌우 어두운 팀명 바) 미노출 시 일반 인게임 잔디 오탐 차단
         has_board, wr, ld, rd = _has_bottom_scoreboard(gray_frame)
         if not has_board:
-            if config.DEBUG_MODE and (now - _last_diag_ts) >= 15.0:
-                _last_diag_ts = now
-                print(f"[SCORER] 하단 스코어보드 대기중 (white={wr:.2f}, Ldark={ld:.2f}, Rdark={rd:.2f}, my_score={my_score})")
             return False
 
         sx, sy, sw, sh = config.SCORER_LEFT_STRIP
         strip = gray_frame[sy:sy + sh, sx:sx + sw]
-        # 1번째 득점자 줄에 흰 글씨 픽셀이 실제로 떴을 때만 큐잉 (빈 화면 낭비 방지 + 즉시 포착)
+        # 1번째 득점자 줄에 흰 글씨 픽셀이 실제로 떴을 때만 큐잉
         base_y_bottom = config.SCORER_BASE_Y_BOTTOM - sy
         nx1, nx2 = config.SCORER_NAME_X_REL
         row1_px = int((strip[base_y_bottom - 30:base_y_bottom, nx1:nx2] > 160).sum())
@@ -338,12 +342,12 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
 
         strip_copy = strip.copy()
         _ensure_worker()
+        _idle_event.clear()
         try:
-            _ocr_queue.put_nowait((strip_copy, my_score))
+            _ocr_queue.put_nowait(strip_copy)
         except Full:
             return False
 
-        _last_queued_score = my_score if my_score is not None else -1
         _last_queued_ts = now
         if config.DEBUG_MODE:
             print(f"[SCORER] 득점자 캡처 큐잉 (anchor={score_val:.3f}, px={row1_px}, my_score={my_score})")
