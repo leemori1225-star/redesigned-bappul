@@ -76,11 +76,11 @@ def read_opp_nickname(region=None):
         if ke_clean and not re.search(r'[0-9a-zA-Z*{}\[\]<>《》|+_\\/~`^@#$%『』]', raw_ke):
             result = ke_clean
         else:
-            # 3. 세로 빈 열 기준으로 글자 런 폭 측정 (1차 kor+eng가 한글을 놓쳐도 넓은 글자가 있으면 혼합으로 판정)
+            # 3. 세로 빈 열 기준으로 글자 런(x/y 범위) 추출
             result = ke_clean
             ink = (inv == 0).astype(np.uint8)
             col_sum = ink.sum(axis=0)
-            runs = []
+            raw_runs = []
             in_run = False
             start = 0
             for i, v in enumerate(col_sum):
@@ -88,25 +88,75 @@ def read_opp_nickname(region=None):
                     start = i
                     in_run = True
                 elif v == 0 and in_run:
-                    runs.append((start, i))
+                    raw_runs.append((start, i))
                     in_run = False
             if in_run:
-                runs.append((start, len(col_sum)))
-            runs = [(a, b) for a, b in runs if (b - a) >= 4 and int(ink[:, a:b].sum()) >= 20]
-            has_wide_run = any((b - a) >= 44 for a, b in runs)
+                raw_runs.append((start, len(col_sum)))
 
-            # 한글도 없고 넓은(한글 폭) 글자도 없으면 순수 영문/숫자 -> eng 전용 재판독
+            runs = []
+            for a, b in raw_runs:
+                if (b - a) < 4 or int(ink[:, a:b].sum()) < 20:
+                    continue
+                ys = np.where(ink[:, a:b].sum(axis=1) > 0)[0]
+                runs.append({
+                    'x0': a, 'x1': b, 'w': b - a,
+                    'y0': int(ys[0]), 'y1': int(ys[-1]),
+                    'h': int(ys[-1] - ys[0] + 1),
+                })
+
+            # FC 온라인 4배 확대(높이 22px) 스코어보드 영문·숫자 기준선 (A,G,W,f,c,2 실측: y1≈71, h<=59)
+            def _is_ascii_band(r):
+                return (68 <= r['y1'] <= 73) and (r['h'] <= 61)
+
+            has_wide_run = any(r['w'] >= 44 for r in runs)
+
+            # 한글도 없고 넓은(>=44px) 글자도 없으면 순수 영문/숫자 -> eng 전용 재판독
             if ke_kor_cnt == 0 and not has_wide_run:
                 raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
                 result = _clean_nick(raw_e) or ke_clean
             elif runs and len(runs) <= 24:
+                # 한글 분리 음절(예: '마' -> 'ㅁ'(y1=59) + 'ㅏ'(h=65))만 병합 (영문 'AGW'/'fc2'는 기준선 일치로 미병합)
+                merged = []
+                for r in runs:
+                    if merged:
+                        prev = merged[-1]
+                        gap = r['x0'] - prev['x1']
+                        comb_w = r['x1'] - prev['x0']
+                        if gap <= 10 and comb_w <= 64 and (not _is_ascii_band(prev) or not _is_ascii_band(r)):
+                            prev['x1'] = r['x1']
+                            prev['w'] = comb_w
+                            prev['y0'] = min(prev['y0'], r['y0'])
+                            prev['y1'] = max(prev['y1'], r['y1'])
+                            prev['h'] = prev['y1'] - prev['y0'] + 1
+                            continue
+                    merged.append(dict(r))
+
+                def _classify_run(r):
+                    if not _is_ascii_band(r):
+                        return 'kor'
+                    if r['w'] < 44:
+                        return 'eng'
+                    # 기준선 안의 넓은 글자('W'=61px, 'M' 등)는 kor vs eng 신뢰도 비교로 판별
+                    sub = cv2.copyMakeBorder(inv[:, r['x0']:r['x1']], 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+                    dk = pytesseract.image_to_data(sub, lang='kor', config='--psm 10 --oem 3', output_type=pytesseract.Output.DICT)
+                    de = pytesseract.image_to_data(
+                        sub, lang='eng',
+                        config='--psm 10 --oem 3 -c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+                        output_type=pytesseract.Output.DICT,
+                    )
+                    k_best = max(((int(dk['conf'][i]), dk['text'][i].strip()) for i in range(len(dk['text'])) if dk['text'][i].strip()), default=(-1, ''))
+                    e_best = max(((int(de['conf'][i]), de['text'][i].strip()) for i in range(len(de['text'])) if de['text'][i].strip()), default=(-1, ''))
+                    if e_best[1] and re.fullmatch(r'[A-Za-z0-9]', e_best[1]) and e_best[0] > k_best[0]:
+                        return 'eng'
+                    return 'kor'
+
                 spans = []
-                for a, b in runs:
-                    kind = 'kor' if (b - a) >= 44 else 'eng'
+                for r in merged:
+                    kind = _classify_run(r)
                     if spans and spans[-1]['kind'] == kind:
-                        spans[-1]['x1'] = b
+                        spans[-1]['x1'] = r['x1']
                     else:
-                        spans.append({'kind': kind, 'x0': a, 'x1': b})
+                        spans.append({'kind': kind, 'x0': r['x0'], 'x1': r['x1']})
 
                 if len(spans) == 1:
                     if spans[0]['kind'] == 'eng':
