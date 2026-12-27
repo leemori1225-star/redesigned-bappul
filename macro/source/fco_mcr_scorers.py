@@ -39,7 +39,12 @@ _HANGUL_JONGSEONG = (
 )
 _last_queued_ts = 0.0
 _last_diag_ts = 0.0
-_MIN_REQUEUE_SEC = 2.5
+_prev_anchor_visible = False
+_burst_until = 0.0
+_burst_captures = 0
+_BURST_DURATION_SEC = 4.5
+_BURST_REQUEUE_SEC = 0.45
+_MAX_BURST_CAPTURES = 4
 _MIN_ROW1_BRIGHT_PX = 20
 _ANCHOR_CONFIDENCE = 0.70
 
@@ -53,7 +58,14 @@ def _ensure_worker():
         threading.Thread(target=_worker_loop, daemon=True).start()
 
 
-def _stretch_invert(crop, scale=3.0, bg_factor=0.6):
+def _fixed_thresh_invert(crop, scale=3.0, thresh=190):
+    """반투명 잔디 배경 위의 흰 글씨만 분리해 움직이는 배경 노이즈 영향을 최소화합니다."""
+    c = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    _, bw = cv2.threshold(c, thresh, 255, cv2.THRESH_BINARY)
+    return cv2.copyMakeBorder(255 - bw, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+
+
+def _stretch_invert(crop, scale=3.0, bg_factor=0.9):
     """반투명 잔디 배경 밝기를 배경 중앙값 기준으로 보정해 안티앨리어싱을 보존한 흑백 이미지를 만듭니다."""
     bg = float(np.median(crop)) * bg_factor
     c = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
@@ -178,12 +190,12 @@ def _match_my_player(name):
 
 def _ocr_name(crop):
     pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
-    img = _stretch_invert(crop, scale=3.0, bg_factor=0.6)
+    img = _fixed_thresh_invert(crop, scale=3.0, thresh=190)
     txt = pytesseract.image_to_string(img, lang="kor", config="--psm 7 --oem 3").strip()
     name = _clean_player_name(txt)
     if name:
         return _match_my_player(name)
-    img2 = _otsu_invert(crop, scale=3.0)
+    img2 = _stretch_invert(crop, scale=3.0, bg_factor=0.9)
     txt2 = pytesseract.image_to_string(img2, lang="kor", config="--psm 7 --oem 3").strip()
     return _match_my_player(_clean_player_name(txt2))
 
@@ -192,15 +204,15 @@ def _ocr_minutes(crop):
     pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
     wl = "0123456789,+" + chr(39)
     cfg = f"--psm 7 --oem 3 -c tessedit_char_whitelist={wl}"
-    # 1차: 가로 여백 정리 후 배경 보정 그레이스케일 (55' 등 얇은 획 보존)
+    # 1차: 가로 여백 정리 후 고정 임계값(190) 흑백 분리 (0913.mp4 실측 7/7)
     cols = np.where((crop > 150).sum(axis=0) > 0)[0]
     trimmed = crop[:, max(0, int(cols[0]) - 8):min(crop.shape[1], int(cols[-1]) + 8)] if len(cols) else crop
-    img1 = _stretch_invert(trimmed, scale=3.5, bg_factor=0.6)
+    img1 = _fixed_thresh_invert(trimmed, scale=3.0, thresh=190)
     raw1 = pytesseract.image_to_string(img1, lang="eng", config=cfg).strip()
     mins1 = _parse_minutes(raw1)
-    # 2차 폴백: 1차 실패 시 Otsu 이진화 재시도
+    # 2차 폴백: 1차 실패 시 배경 보정 그레이스케일(0.9) 재시도
     if not mins1:
-        img2 = _otsu_invert(trimmed, scale=3.5)
+        img2 = _stretch_invert(trimmed, scale=3.5, bg_factor=0.9)
         raw2 = pytesseract.image_to_string(img2, lang="eng", config=cfg).strip()
         mins1 = _parse_minutes(raw2)
     return mins1
@@ -350,12 +362,15 @@ def wait_until_idle(timeout=4.0):
 
 def reset_scorers():
     """로비 진입 또는 경기 종료 시 누적 득점자 상태를 초기화하고 my_players를 다시 읽습니다."""
-    global _last_queued_ts
+    global _last_queued_ts, _prev_anchor_visible, _burst_until, _burst_captures
     with _lock:
         _accumulated.clear()
         _seen_keys.clear()
         _hit_counts.clear()
         _last_queued_ts = 0.0
+        _prev_anchor_visible = False
+        _burst_until = 0.0
+        _burst_captures = 0
     _reload_my_players()
     while True:
         try:
@@ -439,34 +454,52 @@ def _anchor_max_score(gray_frame):
 
 
 def check_and_queue_scorers(gray_frame=None, my_score=None):
-    """메인 루프에서 호출되는 초경량 앵커 확인 + 크롭 복사 함수 (OCR은 백그라운드 실행).
+    """리플레이/세레머니 종료 직후 앵커가 다시 나타나는 전환 시점에만 집중 캡처합니다.
 
-    득점 직후 live_my_score가 아직 0/이전 값이어도 놓치지 않도록,
-    하단 스코어보드 실제 노출 + 득점자 줄 존재 여부만으로 즉시 캡처합니다.
+    일반 인게임 중에는 앵커가 계속 유지되므로 하단 스코어보드/OCR 검사를 건너뛰어 CPU를 아끼고,
+    앵커가 안 보였다가(리플레이·하프타임 등) 다시 뜨는 순간 4.5초간 0.45초 간격(최대 4회)으로
+    득점자 영역을 캡처해 짧은 1.2초 노출 창도 놓치지 않습니다.
     """
-    global _last_queued_ts, _last_diag_ts
+    global _last_queued_ts, _last_diag_ts, _prev_anchor_visible, _burst_until, _burst_captures
     if not getattr(config, "SCORER_OCR_ENABLED", False):
         return False
 
     now = time.time()
-    if (now - _last_queued_ts) < _MIN_REQUEUE_SEC:
-        return False
-
     try:
         if gray_frame is None:
             gray_frame = np.array(pyautogui.screenshot().convert("L"))
 
         score_val = _anchor_max_score(gray_frame)
         if score_val is None:
+            _prev_anchor_visible = False
             if config.DEBUG_MODE and (now - _last_diag_ts) >= 20.0:
                 _last_diag_ts = now
                 print(f"[SCORER] 앵커 이미지 없음: {config.IMG_SCORER_ANCHOR}")
             return False
 
-        if score_val < _ANCHOR_CONFIDENCE:
+        anchor_visible = score_val >= _ANCHOR_CONFIDENCE
+        if not anchor_visible:
+            # 리플레이·세레머니·하프타임 등으로 전술바 앵커가 사라짐 -> 다음 등장을 새 전환으로 감지
+            _prev_anchor_visible = False
+            _burst_until = 0.0
+            _burst_captures = 0
             return False
 
-        # 하단 스코어보드(흰 점수판 + 좌우 어두운 팀명 바) 미노출 시 일반 인게임 잔디 오탐 차단
+        # 앵커 미노출 -> 노출 전환(리플레이/세레머니 종료 직후) 시 집중 캡처 창 오픈
+        if not _prev_anchor_visible:
+            _prev_anchor_visible = True
+            _burst_until = now + _BURST_DURATION_SEC
+            _burst_captures = 0
+            _last_queued_ts = 0.0
+
+        # 집중 캡처 창 밖이거나 최대 횟수에 도달한 일반 인게임 중에는 즉시 스킵
+        if now > _burst_until or _burst_captures >= _MAX_BURST_CAPTURES:
+            return False
+
+        if (now - _last_queued_ts) < _BURST_REQUEUE_SEC:
+            return False
+
+        # 하단 스코어보드(흰 점수판 + 좌우 어두운 팀명 바) 미노출 시 일반 전환(0:0 킥오프 등) 스킵
         has_board, wr, ld, rd = _has_bottom_scoreboard(gray_frame)
         if not has_board:
             return False
@@ -492,8 +525,9 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
             return False
 
         _last_queued_ts = now
+        _burst_captures += 1
         if config.DEBUG_MODE:
-            print(f"[SCORER] 득점자 캡처 큐잉 (anchor={score_val:.3f}, px={row1_px}, my_score={my_score})")
+            print(f"[SCORER] 득점자 집중 캡처 큐잉 ({_burst_captures}/{_MAX_BURST_CAPTURES}, anchor={score_val:.3f}, px={row1_px}, my_score={my_score})")
         return True
     except Exception as e:
         if config.DEBUG_MODE and (now - _last_diag_ts) >= 15.0:
