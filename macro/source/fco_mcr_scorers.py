@@ -27,6 +27,7 @@ _worker_started = False
 
 _accumulated = []          # [{"minute": "13'", "playerName": "즐라탄"}, ...]
 _seen_keys = set()         # {(player_norm, minute_norm)}
+_hit_counts = {}           # {(player_norm, minute_norm): 관측 횟수}
 _my_players_map = {}       # {공백제거명: 표시명} (fco_settings.json의 my_players 선택 설정)
 _my_players_jamo = {}      # {공백제거명: 한글자모분해문자열}
 _my_players_loaded = False
@@ -84,7 +85,7 @@ def _clean_player_name(raw):
 
 
 def _parse_minutes(raw):
-    """\"55', 68'\", \"026'\", \"45+1'\", \"45 2'\" 등에서 선행 0을 제거한 유효 득점 분(1~135) 목록을 추출합니다."""
+    """\"55', 68'\", \"026'\", \"45+1'\", \"45 2'\" 등에서 선행 0을 제거한 유효 득점 분(1~120) 목록을 추출합니다."""
     if not raw:
         return []
     text = str(raw).strip()
@@ -95,7 +96,7 @@ def _parse_minutes(raw):
     for tok in tokens:
         parts = tok.split("+")
         base = int(parts[0])
-        if 1 <= base <= 135:
+        if 1 <= base <= 120:
             if len(parts) == 2:
                 result.append(f"{base}+{int(parts[1])}'")
             else:
@@ -245,6 +246,14 @@ _STOPPAGE_BASES = {"45'", "90'", "105'", "120'"}
 _STOPPAGE_EXTRAS = {f"{i}'" for i in range(1, 10)}
 
 
+def _is_known_player(name):
+    """my_players가 설정된 경우에만 등록 선수 여부를 판별합니다 (미설정 시 모두 True)."""
+    if not _my_players_map:
+        return True
+    compact = re.sub(r"\s+", "", name or "")
+    return compact in _my_players_map
+
+
 def _merge_scorers(new_entries, max_count=None):
     with _lock:
         for item in new_entries:
@@ -254,6 +263,17 @@ def _merge_scorers(new_entries, max_count=None):
             minute = item.get("minute")
             if not name or not minute:
                 continue
+            # 이미 해당 선수의 추가시간(예: 45+2')이 기록되어 있으면 뒤따라 다시 들어온 기본 분(45')은 중복 누적 방지
+            if minute in _STOPPAGE_BASES:
+                prefix = f"{minute[:-1]}+"
+                stoppage_match = next(
+                    (e for e in _accumulated if e["playerName"] == name and e["minute"].startswith(prefix)),
+                    None,
+                )
+                if stoppage_match is not None:
+                    skey = (name, stoppage_match["minute"])
+                    _hit_counts[skey] = _hit_counts.get(skey, 0) + 1
+                    continue
             # 같은 선수가 '45'/'90'/'105'/'120' + '1'~'9'로 쪼개져 들어오면 추가시간(예: 45+1', 105+1')으로 병합
             if minute in _STOPPAGE_EXTRAS:
                 merged_idx = None
@@ -262,17 +282,39 @@ def _merge_scorers(new_entries, max_count=None):
                         merged_idx = i
                         break
                 if merged_idx is not None:
-                    base_min = _accumulated[merged_idx]["minute"][:-1]
+                    old_min = _accumulated[merged_idx]["minute"]
+                    base_min = old_min[:-1]
                     extra_min = minute[:-1]
                     new_min = f"{base_min}+{extra_min}'"
-                    _seen_keys.discard((name, _accumulated[merged_idx]["minute"]))
-                    _accumulated[merged_idx]["minute"] = new_min
-                    _seen_keys.add((name, new_min))
+                    old_key = (name, old_min)
+                    new_key = (name, new_min)
+                    old_hits = _hit_counts.pop(old_key, 1)
+                    _seen_keys.discard(old_key)
+                    if new_key in _seen_keys:
+                        # 이미 '45+2''가 존재하면 중복 append 대신 기존 항목의 관측 횟수만 증가시키고 '45'' 제거
+                        _accumulated.pop(merged_idx)
+                        _hit_counts[new_key] = _hit_counts.get(new_key, 0) + old_hits
+                    else:
+                        _accumulated[merged_idx]["minute"] = new_min
+                        _seen_keys.add(new_key)
+                        _hit_counts[new_key] = _hit_counts.get(new_key, 0) + old_hits
+                    continue
+                # 이미 '45+2'' 등 같은 선수의 추가시간 골이 존재하면 뒤따라 다시 들어온 '+2'' 조각('2'')은 중복 방지
+                extra_suffix = f"+{minute}"
+                existing_stoppage = next(
+                    (e for e in _accumulated if e["playerName"] == name and e["minute"].endswith(extra_suffix)),
+                    None,
+                )
+                if existing_stoppage is not None:
+                    skey = (name, existing_stoppage["minute"])
+                    _hit_counts[skey] = _hit_counts.get(skey, 0) + 1
                     continue
             key = (name, minute)
             if key in _seen_keys:
+                _hit_counts[key] = _hit_counts.get(key, 0) + 1
                 continue
             _seen_keys.add(key)
+            _hit_counts[key] = _hit_counts.get(key, 0) + 1
             _accumulated.append({"minute": minute, "playerName": name})
 
 
@@ -312,6 +354,7 @@ def reset_scorers():
     with _lock:
         _accumulated.clear()
         _seen_keys.clear()
+        _hit_counts.clear()
         _last_queued_ts = 0.0
     _reload_my_players()
     while True:
@@ -322,10 +365,48 @@ def reset_scorers():
     _idle_event.set()
 
 
-def get_my_scorers():
-    """현재까지 인식·누적된 내 팀 득점자 목록의 복사본을 반환합니다."""
+def get_my_scorers(max_count=None):
+    """현재까지 인식·누적된 내 팀 득점자 목록을 반환합니다.
+
+    max_count(예: 실제 my_score)가 주어지면:
+    1) 동일 '분'에 등록 선수와 미등록(깨진) 이름이 섞여 있으면 등록 선수만 남깁니다.
+    2) 여전히 max_count를 초과하면 (등록 선수 여부, 관측 횟수, 최초 관측 순서) 기준으로 상위 max_count건만 확정합니다.
+    """
     with _lock:
-        return list(_accumulated)
+        if max_count is not None and max_count <= 0:
+            return []
+        items = list(enumerate(_accumulated))
+        if not items or max_count is None:
+            return [dict(item) for _, item in items]
+
+        # 1) 같은 분에 my_players 일치 항목이 있으면 동일 분의 미등록(오인식) 이름 제거
+        if _my_players_map:
+            known_minutes = {
+                item["minute"]
+                for _, item in items
+                if _is_known_player(item["playerName"])
+            }
+            items = [
+                (idx, item)
+                for idx, item in items
+                if item["minute"] not in known_minutes or _is_known_player(item["playerName"])
+            ]
+
+        # 2) 초과 시 (등록 선수 우선, 반복 관측 횟수 우선, 먼저 감지된 순) 상위 max_count건 확정
+        if len(items) > max_count:
+            ranked = sorted(
+                items,
+                key=lambda pair: (
+                    1 if _is_known_player(pair[1]["playerName"]) else 0,
+                    _hit_counts.get((pair[1]["playerName"], pair[1]["minute"]), 1),
+                    -pair[0],
+                ),
+                reverse=True,
+            )[:max_count]
+            ranked.sort(key=lambda pair: pair[0])
+            items = ranked
+
+        return [dict(item) for _, item in items]
 
 
 def _has_bottom_scoreboard(gray_frame):

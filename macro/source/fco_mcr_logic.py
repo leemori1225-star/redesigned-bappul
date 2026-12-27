@@ -356,7 +356,7 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
                 rank_after=config.state.current_rank if is_champ_tier else None,
                 promotion_points_left=None if is_champ_tier else config.state.promotion_points_left,
                 opponent_nickname=config.state.opp_nickname,
-                my_scorers=scorers.get_my_scorers(),
+                my_scorers=scorers.get_my_scorers(max_count=int(my_s)),
                 earned_fc=match_fc,
                 is_pk=is_pk,
                 pk_my_score=pk_my_val,
@@ -615,7 +615,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 live_opp_score=config.state.live_opp_score,
                 match_time_text=config.state.live_match_time,
                 opp_nickname=config.state.opp_nickname,
-                live_my_scorers=scorers.get_my_scorers() if config.state.live_my_score else None,
+                live_my_scorers=scorers.get_my_scorers(max_count=config.state.live_my_score) if config.state.live_my_score else None,
                 force=False,
             )
 
@@ -641,6 +641,10 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 config.state.gk_sub_pending = False
                 config.state.gk_sub_done = False
                 config.state.gk_sub_requested_at = 0.0
+                config.state.gk_sub_confirm_count = 0
+                config.state.match_started_at = 0.0
+                config.state.time_jump_candidate = None
+                config.state.time_jump_count = 0
                 if config.state.live_my_score is not None or config.state.live_opp_score is not None or config.state.live_match_time is not None or config.state.opp_nickname is not None:
                     config.state.live_my_score = None
                     config.state.live_opp_score = None
@@ -679,13 +683,37 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 live_scores = get_live_score()
                 if live_scores is not None:
                     my_live, opp_live = live_scores
+                    if config.state.match_started_at == 0.0:
+                        config.state.match_started_at = now_ts
                     time_changed = False
                     if (now_ts - last_time_ocr_check) >= 5.0:
                         last_time_ocr_check = now_ts
                         match_time = read_match_time()
-                        if match_time and match_time != config.state.live_match_time:
-                            config.state.live_match_time = match_time
-                            time_changed = True
+                        if match_time:
+                            new_min = _parse_match_minute(match_time)
+                            prev_min = _parse_match_minute(config.state.live_match_time)
+                            accept_time = True
+                            # 직전 유효 시간 대비 +20분 이상 급점프(예: 14'->114')는 연속 2회 비슷하게 읽힐 때만 수용
+                            if prev_min is not None and new_min is not None and (new_min - prev_min) >= 20:
+                                if (
+                                    config.state.time_jump_candidate is not None
+                                    and abs(new_min - config.state.time_jump_candidate) <= 5
+                                ):
+                                    config.state.time_jump_count += 1
+                                else:
+                                    config.state.time_jump_candidate = new_min
+                                    config.state.time_jump_count = 1
+                                if config.state.time_jump_count < 2:
+                                    accept_time = False
+                                    log_debug(f"경기 시간 급점프 무시(확인 1/2): {config.state.live_match_time} -> {match_time}")
+                            else:
+                                config.state.time_jump_candidate = None
+                                config.state.time_jump_count = 0
+                            if accept_time and match_time != config.state.live_match_time:
+                                config.state.time_jump_candidate = None
+                                config.state.time_jump_count = 0
+                                config.state.live_match_time = match_time
+                                time_changed = True
                     opp_changed = False
                     if not config.state.opp_nickname_checked:
                         config.state.opp_nickname_checked = True
@@ -708,7 +736,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             live_my_score=my_live,
                             live_opp_score=opp_live,
                             match_time_text=config.state.live_match_time,
-                            live_my_scorers=scorers.get_my_scorers(),
+                            live_my_scorers=scorers.get_my_scorers(max_count=my_live),
                             force=True,
                         )
                     if push_active['use_tactics'].get() and check_score is None:
@@ -728,20 +756,30 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                         except Exception as e:
                             log_error("전술 점수차 체크", e)
 
-                    # 3.5. 연장 무승부 키퍼 교체 트리거 (설정 시간 ~ 120분, 1경기 1회)
+                    # 3.5. 연장 무승부 키퍼 교체 트리거 (설정 시간 ~ 120분, 1경기 1회, 오인식 방어: 4분 경과 하한 + 연속 2회 확인)
                     if push_active['use_gk_sub'].get() and not config.state.gk_sub_done and not config.state.gk_sub_pending:
                         try:
                             gk_min_raw = str(push_settings['gk_sub_minute'].get()).strip()
                             target_gk_min = int(gk_min_raw) if gk_min_raw.isdigit() else 110
                             cur_min = _parse_match_minute(config.state.live_match_time)
-                            if my_live == opp_live and cur_min is not None and target_gk_min <= cur_min <= 120:
-                                _press_key_hold('esc', 0.30)
-                                config.state.gk_sub_pending = True
-                                config.state.gk_sub_requested_at = time.time()
-                                status_var.set(f"● 연장 키퍼 교체 예약 ({cur_min}분, ESC)")
-                                log_debug(f"연장 키퍼 교체 트리거: {my_live}:{opp_live}, {config.state.live_match_time} (기준 {target_gk_min}분, hold=0.30s)")
-                                continue
+                            real_elapsed = now_ts - config.state.match_started_at if config.state.match_started_at > 0 else 0.0
+                            elapsed_ok = (target_gk_min < 90) or (real_elapsed >= 240.0)
+                            if my_live == opp_live and elapsed_ok and cur_min is not None and target_gk_min <= cur_min <= 120:
+                                config.state.gk_sub_confirm_count += 1
+                                if config.state.gk_sub_confirm_count >= 2:
+                                    config.state.gk_sub_confirm_count = 0
+                                    _press_key_hold('esc', 0.30)
+                                    config.state.gk_sub_pending = True
+                                    config.state.gk_sub_requested_at = time.time()
+                                    status_var.set(f"● 연장 키퍼 교체 예약 ({cur_min}분, ESC)")
+                                    log_debug(f"연장 키퍼 교체 트리거: {my_live}:{opp_live}, {config.state.live_match_time} (기준 {target_gk_min}분, 경과 {int(real_elapsed)}s, hold=0.30s)")
+                                    continue
+                                else:
+                                    log_debug(f"연장 키퍼 교체 조건 확인(1/2): {my_live}:{opp_live}, {config.state.live_match_time} (경과 {int(real_elapsed)}s)")
+                            else:
+                                config.state.gk_sub_confirm_count = 0
                         except Exception as e:
+                            config.state.gk_sub_confirm_count = 0
                             log_error("키퍼 교체 트리거 체크", e)
 
             # 4. 경기 종료 상태 인식 및 처리
@@ -755,6 +793,10 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 config.state.gk_sub_pending = False
                 config.state.gk_sub_done = False
                 config.state.gk_sub_requested_at = 0.0
+                config.state.gk_sub_confirm_count = 0
+                config.state.match_started_at = 0.0
+                config.state.time_jump_candidate = None
+                config.state.time_jump_count = 0
                 api.report_live_status(
                     running=config.state.is_active,
                     status_text="● 경기 종료 - 결과 기록 중",

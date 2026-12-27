@@ -137,6 +137,10 @@ class MacroState:
         self.gk_sub_pending = False
         self.gk_sub_done = False
         self.gk_sub_requested_at = 0.0
+        self.gk_sub_confirm_count = 0
+        self.match_started_at = 0.0
+        self.time_jump_candidate = None
+        self.time_jump_count = 0
 
     def reset_daily_stats(self):
         """자정 갱신 시 전적 초기화"""
