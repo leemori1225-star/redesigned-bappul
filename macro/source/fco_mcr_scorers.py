@@ -41,10 +41,12 @@ _last_queued_ts = 0.0
 _last_diag_ts = 0.0
 _prev_anchor_visible = False
 _burst_until = 0.0
+_goal_watch_until = 0.0
 _burst_captures = 0
-_BURST_DURATION_SEC = 4.5
+_BURST_DURATION_SEC = 8.0
+_GOAL_BURST_DURATION_SEC = 12.0
 _BURST_REQUEUE_SEC = 0.45
-_MAX_BURST_CAPTURES = 4
+_MAX_BURST_CAPTURES = 5
 _MIN_ROW1_BRIGHT_PX = 20
 _ANCHOR_CONFIDENCE = 0.70
 
@@ -362,7 +364,7 @@ def wait_until_idle(timeout=4.0):
 
 def reset_scorers():
     """로비 진입 또는 경기 종료 시 누적 득점자 상태를 초기화하고 my_players를 다시 읽습니다."""
-    global _last_queued_ts, _prev_anchor_visible, _burst_until, _burst_captures
+    global _last_queued_ts, _prev_anchor_visible, _burst_until, _goal_watch_until, _burst_captures
     with _lock:
         _accumulated.clear()
         _seen_keys.clear()
@@ -370,6 +372,7 @@ def reset_scorers():
         _last_queued_ts = 0.0
         _prev_anchor_visible = False
         _burst_until = 0.0
+        _goal_watch_until = 0.0
         _burst_captures = 0
     _reload_my_players()
     while True:
@@ -453,14 +456,29 @@ def _anchor_max_score(gray_frame):
     return float(max_val)
 
 
+def notify_goal_scored(duration_sec=None):
+    """내 팀 득점(스코어 증가) 감지 시 앵커 전환을 놓쳐도 득점자 창을 열 수 있게 감시 창을 활성화합니다."""
+    global _goal_watch_until, _burst_captures, _last_queued_ts
+    if not getattr(config, "SCORER_OCR_ENABLED", False):
+        return
+    dur = _GOAL_BURST_DURATION_SEC if duration_sec is None else float(duration_sec)
+    now = time.time()
+    with _lock:
+        _goal_watch_until = max(_goal_watch_until, now + dur)
+        _burst_captures = 0
+        _last_queued_ts = 0.0
+    if config.DEBUG_MODE:
+        print(f"[SCORER] 득점 감지 보조 창 활성화 ({int(dur)}s)")
+
+
 def check_and_queue_scorers(gray_frame=None, my_score=None):
-    """리플레이/세레머니 종료 직후 앵커가 다시 나타나는 전환 시점에만 집중 캡처합니다.
+    """리플레이/세레머니 종료 직후 앵커가 다시 나타나는 전환 시점 및 득점 감지 직후에만 집중 캡처합니다.
 
     일반 인게임 중에는 앵커가 계속 유지되므로 하단 스코어보드/OCR 검사를 건너뛰어 CPU를 아끼고,
-    앵커가 안 보였다가(리플레이·하프타임 등) 다시 뜨는 순간 4.5초간 0.45초 간격(최대 4회)으로
-    득점자 영역을 캡처해 짧은 1.2초 노출 창도 놓치지 않습니다.
+    앵커가 안 보였다가 다시 뜨는 순간 8초간(또는 득점 스코어 증가 후 12초간) 0.45초 간격(최대 5회)으로
+    득점자 영역을 캡처해 미니PC에서도 짧은 노출 창을 놓치지 않습니다.
     """
-    global _last_queued_ts, _last_diag_ts, _prev_anchor_visible, _burst_until, _burst_captures
+    global _last_queued_ts, _last_diag_ts, _prev_anchor_visible, _burst_until, _goal_watch_until, _burst_captures
     if not getattr(config, "SCORER_OCR_ENABLED", False):
         return False
 
@@ -493,7 +511,8 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
             _last_queued_ts = 0.0
 
         # 집중 캡처 창 밖이거나 최대 횟수에 도달한 일반 인게임 중에는 즉시 스킵
-        if now > _burst_until or _burst_captures >= _MAX_BURST_CAPTURES:
+        active_until = max(_burst_until, _goal_watch_until)
+        if now > active_until or _burst_captures >= _MAX_BURST_CAPTURES:
             return False
 
         if (now - _last_queued_ts) < _BURST_REQUEUE_SEC:

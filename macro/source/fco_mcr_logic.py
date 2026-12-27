@@ -723,6 +723,8 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             opp_changed = True
                             log_debug(f"상대 닉네임 인식(참고용): {opp_nick}")
                     prev_pair = (config.state.live_my_score, config.state.live_opp_score)
+                    if my_live > (0 if prev_pair[0] is None else prev_pair[0]):
+                        scorers.notify_goal_scored()
                     if prev_pair != (my_live, opp_live) or time_changed or opp_changed:
                         config.state.live_my_score = my_live
                         config.state.live_opp_score = opp_live
