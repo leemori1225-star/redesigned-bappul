@@ -75,12 +75,8 @@ def read_opp_nickname(region=None):
         # 순수 한글(영문/숫자/오인식 기호 없음) -> 즉시 반환
         if ke_clean and not re.search(r'[0-9a-zA-Z*{}\[\]<>《》|+_\\/~`^@#$%『』]', raw_ke):
             result = ke_clean
-        # 한글이 전혀 없음(순수 영문/숫자) -> eng 전용 재판독
-        elif ke_kor_cnt == 0:
-            raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
-            result = _clean_nick(raw_e) or ke_clean
         else:
-            # 3. 한글 + 영문/숫자 혼합: 세로 빈 열 기준으로 스팬 분리 후 언어별 --psm 7 판독
+            # 3. 세로 빈 열 기준으로 글자 런 폭 측정 (1차 kor+eng가 한글을 놓쳐도 넓은 글자가 있으면 혼합으로 판정)
             result = ke_clean
             ink = (inv == 0).astype(np.uint8)
             col_sum = ink.sum(axis=0)
@@ -97,8 +93,13 @@ def read_opp_nickname(region=None):
             if in_run:
                 runs.append((start, len(col_sum)))
             runs = [(a, b) for a, b in runs if (b - a) >= 4 and int(ink[:, a:b].sum()) >= 20]
+            has_wide_run = any((b - a) >= 44 for a, b in runs)
 
-            if runs and len(runs) <= 24:
+            # 한글도 없고 넓은(한글 폭) 글자도 없으면 순수 영문/숫자 -> eng 전용 재판독
+            if ke_kor_cnt == 0 and not has_wide_run:
+                raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
+                result = _clean_nick(raw_e) or ke_clean
+            elif runs and len(runs) <= 24:
                 spans = []
                 for a, b in runs:
                     kind = 'kor' if (b - a) >= 44 else 'eng'
@@ -111,6 +112,11 @@ def read_opp_nickname(region=None):
                     if spans[0]['kind'] == 'eng':
                         raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
                         result = _clean_nick(raw_e) or ke_clean
+                    else:
+                        raw_k = pytesseract.image_to_string(padded, lang='kor', config=kor_cfg)
+                        rk_clean = _clean_nick(raw_k)
+                        if rk_clean and _count_kor(rk_clean) >= ke_kor_cnt:
+                            result = rk_clean
                 else:
                     parts = []
                     for sp in spans:
