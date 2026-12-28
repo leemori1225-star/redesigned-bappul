@@ -75,7 +75,8 @@ def read_opp_nickname(region=None):
             ys = np.where(ink[:, a:b].sum(axis=1) > 0)[0]
             ww = b - a
             hh = int(ys[-1] - ys[0] + 1)
-            if hh >= 70 or ww >= 72:
+            # 클럽/티어 엠블럼 아이콘 제거 (실측: 드록바.png 엠블럼 h=76 / 붙은 한글 '아웅'은 w=81, h=65)
+            if hh >= 70:
                 inv[:, a:b] = 255
                 continue
             runs.append({

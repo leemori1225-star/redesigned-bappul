@@ -316,7 +316,7 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
             pk_opp_val = None
             if m == o:
                 try:
-                    is_pk = bool(find_image(config.IMG_PK, 0.75))
+                    is_pk = bool(find_image(config.IMG_PK, 0.75, region=config.REGION_PK))
                 except Exception as e:
                     log_error("PK 이미지 찾기", e)
 
