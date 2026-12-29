@@ -4,11 +4,80 @@ import RemoteControlBar from './RemoteControlBar';
 
 const RESULT_LABEL = { W: '승', D: '무', L: '패' };
 
-function formatDelta(val, unit = '') {
-  if (val === null || val === undefined) return <span className="delta-zero">-</span>;
-  if (val > 0) return <span className="delta-pos">+{val}{unit}</span>;
-  if (val < 0) return <span className="delta-neg">{val}{unit}</span>;
-  return <span className="delta-zero">0{unit}</span>;
+function formatDeltaPill(val, { kind = 'point', suffix = '' } = {}) {
+  if (val === null || val === undefined) {
+    return <span className="delta-pill zero">-</span>;
+  }
+  if (val > 0) {
+    const label = kind === 'rank' ? `↑${val}${suffix}` : `+${val}${suffix}`;
+    return <span className="delta-pill pos">{label}</span>;
+  }
+  if (val < 0) {
+    const label = kind === 'rank' ? `↓${Math.abs(val)}${suffix}` : `${val}${suffix}`;
+    return <span className="delta-pill neg">{label}</span>;
+  }
+  return <span className="delta-pill zero">{`0${suffix}`}</span>;
+}
+
+function getMedalClass(rank) {
+  if (rank === 1) return 'm1';
+  if (rank === 2) return 'm2';
+  if (rank === 3) return 'm3';
+  return 'mn';
+}
+
+function TopScorersCard({ title, subtitle, scorers = [] }) {
+  const maxRatio = scorers.reduce((max, s) => Math.max(max, s.ratio || 0), 0) || 1;
+  return (
+    <section className="card highlight-green" style={{ flex: 1 }}>
+      <div>
+        <div className="card-title">{title}</div>
+        <div className="card-subtitle">{subtitle}</div>
+      </div>
+      <div className="table-wrap">
+        <table className="scorer-rank-table">
+          <thead>
+            <tr>
+              <th>순위</th>
+              <th className="left">선수명</th>
+              <th>득점</th>
+              <th className="left">득점 비율</th>
+            </tr>
+          </thead>
+          <tbody>
+            {scorers.length > 0 ? (
+              scorers.map((s) => {
+                const widthPct = Math.max(6, Math.min(100, ((s.ratio || 0) / maxRatio) * 100));
+                return (
+                  <tr key={s.playerName}>
+                    <td>
+                      <span className={`medal sm ${getMedalClass(s.rank)}`}>{s.rank}</span>
+                    </td>
+                    <td className="left player-name-cell">{s.playerName}</td>
+                    <td className="goals-cell">{s.goals}</td>
+                    <td className="bar-cell">
+                      <div className="scorer-bar-wrap">
+                        <div className="scorer-bar-track">
+                          <div className="scorer-bar-fill" style={{ width: `${widthPct}%` }} />
+                        </div>
+                        <span className="scorer-bar-pct">{(s.ratio ?? 0).toFixed(1)}%</span>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })
+            ) : (
+              <tr>
+                <td colSpan={4} className="empty-state">
+                  인식된 내 팀 득점 기록이 없습니다.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  );
 }
 
 export default function DashboardTab({ data }) {
@@ -31,6 +100,7 @@ export default function DashboardTab({ data }) {
     recent10Matches = [],
   } = data;
 
+  const latestMatch = recent10Matches[0] || null;
   const r20Slots = Array.from({ length: 20 }, (_, i) => recent20?.results?.[i] || null);
   const isNonChampTier = Boolean(today?.currentTier) && !today.currentTier.includes('챔피언스');
   const hasPromoPoints =
@@ -157,12 +227,24 @@ export default function DashboardTab({ data }) {
                   ? (hasPromoPoints ? `${formatNumber(today.promotionPointsLeft)}점` : '-')
                   : (today?.currentPoint ?? '-')}
               </div>
-              <div className="sub">{isNonChampTier ? '비챔피언스 기준' : '실시간 기준'}</div>
+              {isNonChampTier ? (
+                <div className="sub">비챔피언스 기준</div>
+              ) : (
+                <div className="mini-delta-wrap">
+                  {formatDeltaPill(latestMatch?.pointDelta, { kind: 'point', suffix: '점' })}
+                </div>
+              )}
             </div>
             <div className="mini-card">
               <div className="label">현재 등수</div>
               <div className="value">{isNonChampTier ? '-' : (today?.currentRank ?? '-')}</div>
-              <div className="sub">{isNonChampTier ? '비챔피언스 기준' : '실시간 기준'}</div>
+              {isNonChampTier ? (
+                <div className="sub">비챔피언스 기준</div>
+              ) : (
+                <div className="mini-delta-wrap">
+                  {formatDeltaPill(latestMatch?.rankDelta, { kind: 'rank', suffix: '등' })}
+                </div>
+              )}
             </div>
           </div>
         </section>
@@ -254,82 +336,19 @@ export default function DashboardTab({ data }) {
         </div>
       </section>
 
-      {/* Bottom Section: Top Scorers + Recent 10 Matches */}
+      {/* Bottom Section: Top Scorers + Recent 10 Matches (Card List) */}
       <div className="grid-bottom">
         <div className="stack-col">
-          <section className="card highlight-green" style={{ flex: 1 }}>
-            <div>
-              <div className="card-title">최근 5경기 팀 득점 TOP 5</div>
-              <div className="card-subtitle">최근 5경기 · 인식된 내 팀 득점 기준</div>
-            </div>
-            <div className="table-wrap">
-              <table className="data-table compact">
-                <thead>
-                  <tr>
-                    <th>순위</th>
-                    <th className="left">선수명</th>
-                    <th>득점</th>
-                    <th>득점 비율</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {recent5TopScorers.length > 0 ? (
-                    recent5TopScorers.map((s) => (
-                      <tr key={s.playerName}>
-                        <td>{s.rank}</td>
-                        <td className="left">{s.playerName}</td>
-                        <td>{s.goals}</td>
-                        <td>{s.ratio.toFixed(1)}%</td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan={4} className="empty-state">
-                        인식된 내 팀 득점 기록이 없습니다.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section className="card highlight-green" style={{ flex: 1 }}>
-            <div>
-              <div className="card-title">오늘 하루 팀 득점 TOP 5</div>
-              <div className="card-subtitle">{formatDateDot(data.lastUpdated)} · 인식된 내 팀 득점</div>
-            </div>
-            <div className="table-wrap">
-              <table className="data-table compact">
-                <thead>
-                  <tr>
-                    <th>순위</th>
-                    <th className="left">선수명</th>
-                    <th>득점</th>
-                    <th>득점 비율</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {todayTopScorers.length > 0 ? (
-                    todayTopScorers.map((s) => (
-                      <tr key={s.playerName}>
-                        <td>{s.rank}</td>
-                        <td className="left">{s.playerName}</td>
-                        <td>{s.goals}</td>
-                        <td>{s.ratio.toFixed(1)}%</td>
-                      </tr>
-                    ))
-                  ) : (
-                    <tr>
-                      <td colSpan={4} className="empty-state">
-                        인식된 내 팀 득점 기록이 없습니다.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </section>
+          <TopScorersCard
+            title="최근 5경기 팀 득점 TOP 5"
+            subtitle="최근 5경기 · 인식된 내 팀 득점 기준"
+            scorers={recent5TopScorers}
+          />
+          <TopScorersCard
+            title="오늘 하루 팀 득점 TOP 5"
+            subtitle={`${formatDateDot(data.lastUpdated)} · 인식된 내 팀 득점`}
+            scorers={todayTopScorers}
+          />
         </div>
 
         <section className="card highlight-green">
@@ -337,52 +356,51 @@ export default function DashboardTab({ data }) {
             <span className="accent-bar" />
             최근 10경기 상세
           </div>
-          <div className="table-wrap">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th>시간</th>
-                  <th>상대</th>
-                  <th>결과</th>
-                  <th>점수변동</th>
-                  <th>순위변동</th>
-                  <th>스코어 (나 : 상대)</th>
-                  <th className="left">우리 팀 득점</th>
-                </tr>
-              </thead>
-              <tbody>
-                {recent10Matches.length > 0 ? (
-                  recent10Matches.map((m) => (
-                    <tr key={m.id}>
-                      <td>{formatShortTime(m.playedAt)}</td>
-                      <td>{m.opponentNickname || '-'}</td>
-                      <td>
-                        <span className={`res-chip ${m.result}`}>{RESULT_LABEL[m.result]}</span>
-                      </td>
-                      <td>{formatDelta(m.pointDelta)}</td>
-                      <td>{formatDelta(m.rankDelta)}</td>
-                      <td>
-                        <strong>{m.myScore} : {m.oppScore}</strong>
-                        {m.pk && m.pkMyScore !== null && (
-                          <span className="card-subtitle"> (PK {m.pkMyScore}:{m.pkOppScore})</span>
+          <div className="match-card-list">
+            {recent10Matches.length > 0 ? (
+              recent10Matches.map((m) => (
+                <article key={m.id} className="match-card">
+                  <div className="match-card-top">
+                    <div className="match-card-meta">
+                      <span className="match-time">{formatShortTime(m.playedAt)}</span>
+                      <span className="match-opp">{m.opponentNickname || '-'}</span>
+                    </div>
+                    <div className="match-card-badges">
+                      <span className={`res-chip ${m.result}`}>{RESULT_LABEL[m.result]}</span>
+                      {formatDeltaPill(m.pointDelta, { kind: 'point' })}
+                      {formatDeltaPill(m.rankDelta, { kind: 'rank', suffix: '등' })}
+                    </div>
+                  </div>
+                  <div className="match-card-bottom">
+                    <div className="match-scorers-area">
+                      <span className="match-scorers-label">득점</span>
+                      <div className="match-scorer-chips">
+                        {m.myScorers?.length > 0 ? (
+                          m.myScorers.map((s, idx) => (
+                            <span key={`${m.id}-g-${idx}`} className="scorer-chip">
+                              <span className="scorer-chip-name">{s.playerName}</span>
+                              {s.minute && <span className="scorer-chip-min">{s.minute}</span>}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="scorer-chip empty">득점 없음</span>
                         )}
-                      </td>
-                      <td className="left">
-                        {m.myScorers?.length > 0
-                          ? m.myScorers.map((s) => `${s.minute ? `${s.minute} ` : ''}${s.playerName}`).join(', ')
-                          : '-'}
-                      </td>
-                    </tr>
-                  ))
-                ) : (
-                  <tr>
-                    <td colSpan={7} className="empty-state">
-                      최근 경기 상세 기록이 없습니다.
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                      </div>
+                    </div>
+                    <div className="match-score-box">
+                      <div className="match-score-main">
+                        {m.myScore} : {m.oppScore}
+                      </div>
+                      {m.pk && m.pkMyScore !== null && (
+                        <div className="match-score-pk">PK {m.pkMyScore}:{m.pkOppScore}</div>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              ))
+            ) : (
+              <div className="empty-state">최근 경기 상세 기록이 없습니다.</div>
+            )}
           </div>
         </section>
       </div>

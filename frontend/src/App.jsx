@@ -45,6 +45,7 @@ export default function App() {
 
   const [showMyKeyModal, setShowMyKeyModal] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   // Restore existing session on initial mount
   useEffect(() => {
@@ -106,10 +107,15 @@ export default function App() {
 
   const loadActiveTab = useCallback(
     async (targetNick) => {
-      if (activeTab === 'dashboard') {
-        await loadDashboard(targetNick);
-      } else if (activeTab === 'stats') {
-        await loadStatistics(targetNick);
+      setRefreshing(true);
+      try {
+        if (activeTab === 'dashboard') {
+          await loadDashboard(targetNick);
+        } else if (activeTab === 'stats') {
+          await loadStatistics(targetNick);
+        }
+      } finally {
+        setRefreshing(false);
       }
     },
     [activeTab, loadDashboard, loadStatistics]
@@ -640,6 +646,20 @@ export default function App() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Floating Refresh Button (Matches mobile reference UI) */}
+      {(activeTab === 'dashboard' || activeTab === 'stats') && (
+        <button
+          type="button"
+          className={`fab-refresh ${refreshing ? 'spinning' : ''}`}
+          onClick={() => loadActiveTab(nickname)}
+          disabled={refreshing}
+          aria-label="새로고침"
+        >
+          <span className="fab-refresh-icon" aria-hidden="true">↻</span>
+          <span>새로고침</span>
+        </button>
       )}
     </div>
   );
