@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { formatDateDot, formatNumber, formatShortTime } from '../api';
 import RemoteControlBar from './RemoteControlBar';
 
@@ -81,15 +80,12 @@ function TopScorersCard({ title, subtitle, scorers = [] }) {
 }
 
 export default function DashboardTab({ data }) {
-  const [showAwards, setShowAwards] = useState(false);
-
   if (!data) {
     return <div className="card empty-state">대시보드 데이터를 불러오는 중입니다...</div>;
   }
 
   const {
     nickname,
-    awardWinners = [],
     live,
     today,
     todayHigh,
@@ -110,27 +106,6 @@ export default function DashboardTab({ data }) {
 
   return (
     <>
-      <div className="award-banner">
-        <button
-          type="button"
-          className="award-toggle"
-          onClick={() => setShowAwards((v) => !v)}
-        >
-          <span>{showAwards ? '▾' : '▸'}</span>
-          <span>오늘의 수상자</span>
-        </button>
-        <span className="card-subtitle">오늘 50경기 이상</span>
-        {awardWinners.length > 0 &&
-          awardWinners.slice(0, 3).map((w) => (
-            <span key={w.nickname} className="award-chip">
-              {w.nickname} ({w.matchCount}판)
-            </span>
-          ))}
-        {showAwards && awardWinners.length === 0 && (
-          <span className="card-subtitle">· 아직 50경기 이상 달성한 유저가 없습니다.</span>
-        )}
-      </div>
-
       {/* Top Row: Live Match + Today Record */}
       <div className="grid-2">
         <section className="card">

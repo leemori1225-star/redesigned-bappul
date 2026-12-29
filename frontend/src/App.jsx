@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, formatKoreanDateTime, getToken, setToken } from './api';
+import { supabase } from './supabaseClient';
 import DashboardTab from './components/DashboardTab';
 import StatisticsTab from './components/StatisticsTab';
 import SearchTab from './components/SearchTab';
@@ -121,17 +122,64 @@ export default function App() {
     [activeTab, loadDashboard, loadStatistics]
   );
 
-  // Fetch once on tab/nickname change; poll ONLY on dashboard tab when tab is visible
+  // Fetch once on tab/nickname change; subscribe ONLY to match_records (INSERT/UPDATE) on dashboard tab
   useEffect(() => {
     if (!user || !nickname) return;
     if (activeTab === 'dashboard') {
       loadDashboard(nickname);
-      const timer = setInterval(() => {
+
+      const handleVisibilityChange = () => {
         if (document.visibilityState === 'visible') {
           loadDashboard(nickname);
         }
-      }, 10000);
-      return () => clearInterval(timer);
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+
+      let debounceTimer = null;
+      let channel = null;
+
+      if (supabase) {
+        const triggerRefresh = () => {
+          if (debounceTimer) clearTimeout(debounceTimer);
+          debounceTimer = setTimeout(() => {
+            loadDashboard(nickname);
+          }, 500);
+        };
+
+        channel = supabase
+          .channel(`match-records-${nickname}`)
+          .on(
+            'postgres_changes',
+            {
+              event: 'INSERT',
+              schema: 'public',
+              table: 'match_records',
+              filter: `nickname=eq.${nickname}`,
+              select: ['id', 'nickname'],
+            },
+            triggerRefresh
+          )
+          .on(
+            'postgres_changes',
+            {
+              event: 'UPDATE',
+              schema: 'public',
+              table: 'match_records',
+              filter: `nickname=eq.${nickname}`,
+              select: ['id', 'nickname'],
+            },
+            triggerRefresh
+          )
+          .subscribe();
+      }
+
+      return () => {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+        if (debounceTimer) clearTimeout(debounceTimer);
+        if (channel && supabase) {
+          supabase.removeChannel(channel);
+        }
+      };
     }
     if (activeTab === 'stats') {
       loadStatistics(nickname);
