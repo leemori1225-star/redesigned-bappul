@@ -5,6 +5,7 @@ import com.waggu.entity.MatchGoal;
 import com.waggu.entity.MatchRecord;
 import com.waggu.entity.PlayerLiveStatus;
 import com.waggu.entity.PlayerScreenshot;
+import com.waggu.repository.MatchGoalRepository;
 import com.waggu.repository.MatchRecordRepository;
 import com.waggu.repository.PlayerLiveStatusRepository;
 import com.waggu.repository.PlayerScreenshotRepository;
@@ -24,15 +25,18 @@ import java.util.stream.Collectors;
 public class StatsService {
 
     private final MatchRecordRepository matchRepo;
+    private final MatchGoalRepository matchGoalRepo;
     private final PlayerLiveStatusRepository liveRepo;
     private final PlayerScreenshotRepository screenshotRepo;
     private final ObjectMapper objectMapper;
 
     public StatsService(MatchRecordRepository matchRepo,
+                        MatchGoalRepository matchGoalRepo,
                         PlayerLiveStatusRepository liveRepo,
                         PlayerScreenshotRepository screenshotRepo,
                         ObjectMapper objectMapper) {
         this.matchRepo = matchRepo;
+        this.matchGoalRepo = matchGoalRepo;
         this.liveRepo = liveRepo;
         this.screenshotRepo = screenshotRepo;
         this.objectMapper = objectMapper;
@@ -228,17 +232,35 @@ public class StatsService {
 
     @Transactional(readOnly = true)
     public ApiDtos.DashboardResponse getDashboard(String nickname) {
-        String targetNick = resolveNickname(nickname);
+        List<PlayerLiveStatus> allLive = liveRepo.findAll();
+        Set<String> nickSet = new TreeSet<>();
+        for (PlayerLiveStatus l : allLive) {
+            nickSet.add(l.getNickname());
+        }
+        nickSet.addAll(matchRepo.findDistinctNicknames());
+        List<String> nicknames = new ArrayList<>(nickSet);
+
+        String targetNick = (nickname != null && !nickname.isBlank())
+                ? nickname.trim()
+                : (nicknames.isEmpty() ? "" : nicknames.get(0));
         LocalDate today = LocalDate.now();
 
-        List<String> nicknames = getAllNicknames();
-        PlayerLiveStatus liveEntity = liveRepo.findById(targetNick).orElseGet(() -> new PlayerLiveStatus(targetNick));
+        PlayerLiveStatus liveEntity = allLive.stream()
+                .filter(l -> targetNick.equals(l.getNickname()))
+                .findFirst()
+                .orElseGet(() -> new PlayerLiveStatus(targetNick));
         ApiDtos.LiveStatusDto liveDto = toLiveDto(liveEntity);
 
         List<MatchRecord> todayMatches = matchRepo.findByNicknameAndMatchDateOrderByPlayedAtDesc(targetNick, today);
         List<MatchRecord> recent20Records = matchRepo.findByNicknameOrderByPlayedAtDesc(targetNick, PageRequest.of(0, 20));
         List<MatchRecord> recent10Records = recent20Records.size() > 10 ? recent20Records.subList(0, 10) : recent20Records;
         List<MatchRecord> recent5Records = recent20Records.size() > 5 ? recent20Records.subList(0, 5) : recent20Records;
+
+        // Batch-load MY goals once for todayMatches + recent10Records (eliminates N+1 lazy queries)
+        List<MatchRecord> goalTargetMatches = new ArrayList<>(todayMatches.size() + recent10Records.size());
+        goalTargetMatches.addAll(todayMatches);
+        goalTargetMatches.addAll(recent10Records);
+        Map<Long, List<MatchGoal>> myGoalsByMatchId = loadMyGoalsByMatchIds(goalTargetMatches);
 
         int wins = 0, draws = 0, losses = 0, fc = 0;
         String highTier = null, lowTier = null;
@@ -322,33 +344,21 @@ public class StatsService {
                 r20Results, streak[0], streak[1], r20W, r20D, r20L
         );
 
-        // Today award winners (>= 50 games today)
-        List<MatchRecord> allToday = matchRepo.findByMatchDateOrderByPlayedAtDesc(today);
-        Map<String, List<MatchRecord>> byNickToday = allToday.stream()
-                .collect(Collectors.groupingBy(MatchRecord::getNickname));
-        List<ApiDtos.AwardWinnerDto> winners = byNickToday.entrySet().stream()
-                .filter(e -> e.getValue().size() >= 50)
-                .map(e -> {
-                    int w = (int) e.getValue().stream().filter(m -> "W".equals(m.getResult())).count();
-                    int t = e.getValue().size();
-                    return new ApiDtos.AwardWinnerDto(e.getKey(), t, winRate(w, t));
-                })
-                .sorted(Comparator.comparingInt(ApiDtos.AwardWinnerDto::matchCount).reversed())
-                .toList();
-
         return new ApiDtos.DashboardResponse(
                 targetNick,
                 LocalDateTime.now(),
                 nicknames,
-                winners,
+                List.of(),
                 liveDto,
                 todayStats,
                 new ApiDtos.ExtremesDto(highTier, highPoint, highRank, maxWinStreak),
                 new ApiDtos.ExtremesDto(lowTier, lowPoint, lowRank, maxLossStreak),
                 recent20,
-                computeTopScorers(recent5Records),
-                computeTopScorers(todayMatches),
-                recent10Records.stream().map(this::toMatchRow).toList()
+                computeTopScorers(recent5Records, myGoalsByMatchId),
+                computeTopScorers(todayMatches, myGoalsByMatchId),
+                recent10Records.stream()
+                        .map(m -> toMatchRow(m, myGoalsByMatchId.getOrDefault(m.getId(), List.of())))
+                        .toList()
         );
     }
 
@@ -426,12 +436,15 @@ public class StatsService {
         }
         String query = (nickname == null || nickname.isBlank()) ? null : nickname.trim();
         List<MatchRecord> matches = matchRepo.searchMatches(query, start, end, PageRequest.of(0, 200));
+        Map<Long, List<MatchGoal>> myGoalsByMatchId = loadMyGoalsByMatchIds(matches);
         return new ApiDtos.SearchResponse(
                 query,
                 start,
                 end,
                 summarize(matches, start),
-                matches.stream().map(this::toMatchRow).toList()
+                matches.stream()
+                        .map(m -> toMatchRow(m, myGoalsByMatchId.getOrDefault(m.getId(), List.of())))
+                        .toList()
         );
     }
 
@@ -512,15 +525,30 @@ public class StatsService {
         return ranked;
     }
 
-    private List<ApiDtos.TopScorerDto> computeTopScorers(List<MatchRecord> matches) {
+    private Map<Long, List<MatchGoal>> loadMyGoalsByMatchIds(Collection<MatchRecord> matches) {
+        if (matches == null || matches.isEmpty()) return Map.of();
+        Set<Long> ids = new HashSet<>(matches.size());
+        for (MatchRecord m : matches) {
+            if (m != null && m.getId() != null) {
+                ids.add(m.getId());
+            }
+        }
+        if (ids.isEmpty()) return Map.of();
+        Map<Long, List<MatchGoal>> byMatchId = new HashMap<>();
+        for (MatchGoal g : matchGoalRepo.findMyGoalsByMatchIds(ids)) {
+            byMatchId.computeIfAbsent(g.getMatch().getId(), k -> new ArrayList<>()).add(g);
+        }
+        return byMatchId;
+    }
+
+    private List<ApiDtos.TopScorerDto> computeTopScorers(List<MatchRecord> matches,
+                                                         Map<Long, List<MatchGoal>> myGoalsByMatchId) {
         Map<String, Integer> counts = new HashMap<>();
         int totalGoals = 0;
         for (MatchRecord m : matches) {
-            for (MatchGoal g : m.getGoals()) {
-                if ("MY".equals(g.getSide())) {
-                    counts.merge(g.getPlayerName(), 1, Integer::sum);
-                    totalGoals++;
-                }
+            for (MatchGoal g : myGoalsByMatchId.getOrDefault(m.getId(), List.of())) {
+                counts.merge(g.getPlayerName(), 1, Integer::sum);
+                totalGoals++;
             }
         }
         if (totalGoals == 0) return List.of();
@@ -581,7 +609,11 @@ public class StatsService {
     }
 
     private ApiDtos.MatchRowDto toMatchRow(MatchRecord m) {
-        List<ApiDtos.ScorerItem> myScorers = m.getGoals().stream()
+        return toMatchRow(m, m.getGoals());
+    }
+
+    private ApiDtos.MatchRowDto toMatchRow(MatchRecord m, List<MatchGoal> goals) {
+        List<ApiDtos.ScorerItem> myScorers = goals.stream()
                 .filter(g -> "MY".equals(g.getSide()))
                 .map(g -> new ApiDtos.ScorerItem(g.getMinuteText(), g.getPlayerName()))
                 .toList();
