@@ -159,36 +159,52 @@ def _reload_my_players():
     _my_players_loaded = True
 
 
-def _match_my_player(name):
-    """my_players 설정이 있을 때만 유사도(글자 → 한글 자모) 매칭으로 오타를 보정합니다 (미설정 시 원본 유지)."""
+def _match_my_player_ex(name):
+    """my_players 설정 시 (보정명, 등록일치여부)를 반환합니다 (미설정 시 (name, False)).
+
+    우선순위: 정확히 일치 -> 한글 자모 유사도(길이별 임계값 분리) -> 완성형 보조(>=3자, cutoff=0.60).
+    """
     if not name:
-        return ""
+        return "", False
     if not _my_players_loaded:
         _reload_my_players()
     if not _my_players_map:
-        return name
+        return name, False
     compact = re.sub(r"\s+", "", name)
     if compact in _my_players_map:
-        return _my_players_map[compact]
-    matches = difflib.get_close_matches(compact, list(_my_players_map.keys()), n=1, cutoff=0.45)
-    if matches:
-        return _my_players_map[matches[0]]
-    # 보조: 완성형 유사도가 낮을 때(예: '뽀트리트노페초레' vs '파트리크비에이라')
-    # 길이 차이가 1 이내이고 1·2위 점수 차가 충분한 경우에만 자모 유사도로 보정합니다.
+        return _my_players_map[compact], True
+
+    # 1) 한글 자모 유사도 우선 매칭 (짧은 이름의 완성형 difflib 오매칭 방지)
+    compact_jamo = _to_jamo(compact)
+    scored = []
+    for key, key_jamo in _my_players_jamo.items():
+        len_diff = abs(len(compact) - len(key))
+        max_len_diff = 0 if len(key) <= 2 else 1
+        if len_diff > max_len_diff:
+            continue
+        scored.append((difflib.SequenceMatcher(None, compact_jamo, key_jamo).ratio(), key))
+    if scored:
+        scored.sort(reverse=True)
+        best_score, best_key = scored[0]
+        second_score = scored[1][0] if len(scored) > 1 else 0.0
+        min_score = 0.65 if len(compact) <= 2 else (0.55 if len(compact) <= 5 else 0.42)
+        min_margin = 0.12 if len(compact) <= 2 else (0.10 if len(compact) <= 5 else 0.08)
+        if best_score >= min_score and (best_score - second_score) >= min_margin:
+            return _my_players_map[best_key], True
+
+    # 2) 보조: 3글자 이상 미매칭 이름만 길이 차 <= 1, 엄격한 완성형 유사도(cutoff=0.60)로 재확인
     if len(compact) >= 3:
-        compact_jamo = _to_jamo(compact)
-        scored = []
-        for key, key_jamo in _my_players_jamo.items():
-            if abs(len(compact) - len(key)) > 1:
-                continue
-            scored.append((difflib.SequenceMatcher(None, compact_jamo, key_jamo).ratio(), key))
-        if scored:
-            scored.sort(reverse=True)
-            best_score, best_key = scored[0]
-            second_score = scored[1][0] if len(scored) > 1 else 0.0
-            if best_score >= 0.42 and (best_score - second_score) >= 0.08:
-                return _my_players_map[best_key]
-    return name
+        cands = [k for k in _my_players_map.keys() if abs(len(compact) - len(k)) <= 1]
+        matches = difflib.get_close_matches(compact, cands, n=1, cutoff=0.60)
+        if matches:
+            return _my_players_map[matches[0]], True
+
+    return name, False
+
+
+def _match_my_player(name):
+    """my_players 설정이 있을 때만 유사도(정확 -> 자모 -> 완성형 보조) 매칭으로 오타를 보정합니다."""
+    return _match_my_player_ex(name)[0]
 
 
 def _ocr_name(crop):
@@ -197,10 +213,21 @@ def _ocr_name(crop):
     txt = pytesseract.image_to_string(img, lang="kor", config="--psm 7 --oem 3").strip()
     name = _clean_player_name(txt)
     if name:
-        return _match_my_player(name)
+        matched, is_known = _match_my_player_ex(name)
+        if is_known or not _my_players_map:
+            return matched
+
+    # 1차가 빈 값이거나 my_players 미일치(노이즈 의심)면 2차 배경 보정 OCR 폴백 실행
     img2 = _stretch_invert(crop, scale=3.0, bg_factor=0.9)
     txt2 = pytesseract.image_to_string(img2, lang="kor", config="--psm 7 --oem 3").strip()
-    return _match_my_player(_clean_player_name(txt2))
+    name2 = _clean_player_name(txt2)
+    if name2:
+        matched2, is_known2 = _match_my_player_ex(name2)
+        if is_known2 or not name:
+            return matched2
+
+    # 둘 다 미일치면 신규 영입 선수 누락 방지를 위해 원본(1차 우선) 반환
+    return name or name2
 
 
 def _ocr_minutes(crop):
