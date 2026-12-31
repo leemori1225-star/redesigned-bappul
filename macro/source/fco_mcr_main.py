@@ -38,7 +38,9 @@ def load_config(push_settings, push_active):
             "API_KEY": "waggu-local-api-key-change-me", "NICKNAME": "",
             "use_point": True, "use_rank": False, "use_goal": False, 
             "use_pgoal": False, "use_streak": True, "use_tactics": True, "use_f2": True,
-            "use_gk_sub": False, "gk_sub_minute": "110"
+            "use_tactics_b": False, "tactics_b_minute": "60", "tactics_b_diff": "1", "tactics_b_key": "8",
+            "use_tactics_revert": False, "tactics_revert_key": "6",
+            "use_gk_sub": False, "use_gk_sub_draw": True, "gk_sub_minute": "110"
         }
         with open(config.CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(default_data, f, ensure_ascii=False, indent=4)
@@ -131,6 +133,8 @@ def start_ui():
     push_settings = {
         'target_point': tk.StringVar(), 'target_rank': tk.StringVar(), 'goal_rank': tk.StringVar(), 'goal_point': tk.StringVar(),
         'streak_threshold': tk.StringVar(), 'tactics': tk.StringVar(value="7"), 'score_diff': tk.StringVar(value="2"),
+        'tactics_b_minute': tk.StringVar(value="60"), 'tactics_b_diff': tk.StringVar(value="1"), 'tactics_b_key': tk.StringVar(value="8"),
+        'tactics_revert_key': tk.StringVar(value="6"),
         'gk_sub_minute': tk.StringVar(value="110")
     }
     
@@ -150,7 +154,12 @@ def start_ui():
         'total': tk.StringVar(value="0판"), 'win_rate': tk.StringVar(value="승률 0%")
     }
 
-    push_active = {k: tk.BooleanVar(value=v) for k, v in [('use_point',True), ('use_rank',False), ('use_goal',False), ('use_pgoal',False), ('use_streak',True), ('use_tactics',True), ('use_f2',True), ('use_gk_sub',False)]}
+    push_active = {k: tk.BooleanVar(value=v) for k, v in [
+        ('use_point',True), ('use_rank',False), ('use_goal',False), ('use_pgoal',False),
+        ('use_streak',True), ('use_tactics',True), ('use_tactics_b',False),
+        ('use_tactics_revert',False), ('use_f2',True),
+        ('use_gk_sub',False), ('use_gk_sub_draw',True),
+    ]}
 
     # 1. 헤더 영역
     header_frame = tk.Frame(root, bg=THEME["bg_main"])
@@ -278,27 +287,69 @@ def start_ui():
         tk.Label(f, text=label, fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left")
         if entry_var: tk.Entry(f, textvariable=entry_var, width=5, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0, validate="key", validatecommand=vcmd).pack(side="left", padx=5)
 
-    tactics_frame = tk.LabelFrame(root, text=" TACTICS ", font=("Consolas", 9, "bold"), fg=THEME["accent"], bg=THEME["bg_main"], bd=1, relief="ridge", padx=10, pady=10)
-    f_tac = tk.Frame(tactics_frame, bg=THEME["bg_main"])
-    f_tac.pack(fill="x", pady=4)
-    
-    tk.Checkbutton(f_tac, variable=push_active['use_f2'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], bd=0).pack(side="left")
-    tk.Label(f_tac, text="압박", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 9)).pack(side="left", padx=(0, 15))
-    
-    tk.Checkbutton(f_tac, variable=push_active['use_tactics'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], bd=0).pack(side="left")
-    tk.Label(f_tac, text="점수:", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(0, 2))
-    tk.Entry(f_tac, textvariable=push_settings['score_diff'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0, validate="key", validatecommand=vcmd).pack(side="left")
-    
-    tk.Label(f_tac, text="전술:", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(8, 2))
-    tk.Entry(f_tac, textvariable=push_settings['tactics'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0).pack(side="left")
+    tactics_frame = tk.LabelFrame(root, text=" TACTICS ", font=("Consolas", 9, "bold"), fg=THEME["accent"], bg=THEME["bg_main"], bd=1, relief="ridge", padx=10, pady=8)
 
+    # 1줄: 압박
+    f_press = tk.Frame(tactics_frame, bg=THEME["bg_main"])
+    f_press.pack(fill="x", pady=(0, 4))
+    tk.Checkbutton(f_press, variable=push_active['use_f2'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], bd=0).pack(side="left")
+    tk.Label(f_press, text="압박", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 9)).pack(side="left")
+
+    tk.Frame(tactics_frame, height=1, bg=THEME["border"]).pack(fill="x", pady=4)
+
+    # 2줄: 조건 A (점수차 열세)
+    f_tac_a = tk.Frame(tactics_frame, bg=THEME["bg_main"])
+    f_tac_a.pack(fill="x", pady=2)
+    tk.Checkbutton(f_tac_a, variable=push_active['use_tactics'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], bd=0).pack(side="left")
+    tk.Label(f_tac_a, text="A)", fg=THEME["accent"], bg=THEME["bg_main"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 3))
+    tk.Entry(f_tac_a, textvariable=push_settings['score_diff'], width=3, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0, validate="key", validatecommand=vcmd).pack(side="left")
+    tk.Label(f_tac_a, text="점↓ 열세", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(3, 0))
+    tk.Entry(f_tac_a, textvariable=push_settings['tactics'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0).pack(side="right")
+    tk.Label(f_tac_a, text="→ 전술", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="right", padx=(0, 4))
+
+    # 3줄: 조건 B (시간 경과 AND 점수차 열세)
+    f_tac_b = tk.Frame(tactics_frame, bg=THEME["bg_main"])
+    f_tac_b.pack(fill="x", pady=2)
+    tk.Checkbutton(f_tac_b, variable=push_active['use_tactics_b'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], bd=0).pack(side="left")
+    tk.Label(f_tac_b, text="B)", fg=THEME["accent"], bg=THEME["bg_main"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 3))
+    tk.Entry(f_tac_b, textvariable=push_settings['tactics_b_minute'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0, validate="key", validatecommand=vcmd).pack(side="left")
+    tk.Label(f_tac_b, text="분+ &", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(2, 4))
+    tk.Entry(f_tac_b, textvariable=push_settings['tactics_b_diff'], width=3, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0, validate="key", validatecommand=vcmd).pack(side="left")
+    tk.Label(f_tac_b, text="점↓", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(2, 0))
+    tk.Entry(f_tac_b, textvariable=push_settings['tactics_b_key'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0).pack(side="right")
+    tk.Label(f_tac_b, text="→ 전술", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="right", padx=(0, 4))
+
+    # 4줄: 조건 C (동점 시 원복, A/B 이후 1회)
+    f_tac_c = tk.Frame(tactics_frame, bg=THEME["bg_main"])
+    f_tac_c.pack(fill="x", pady=2)
+    tk.Checkbutton(f_tac_c, variable=push_active['use_tactics_revert'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], bd=0).pack(side="left")
+    tk.Label(f_tac_c, text="C)", fg=THEME["accent"], bg=THEME["bg_main"], font=("Consolas", 8, "bold")).pack(side="left", padx=(0, 3))
+    tk.Label(f_tac_c, text="동점 시 원복", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left")
+    tk.Entry(f_tac_c, textvariable=push_settings['tactics_revert_key'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0).pack(side="right")
+    tk.Label(f_tac_c, text="→ 전술", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="right", padx=(0, 4))
+
+    tk.Label(tactics_frame, text="    (A/B 후 1회 · 우선순위: B > A · 동일 키 중복 방지)", fg=THEME["text_title"], bg=THEME["bg_main"], font=("맑은 고딕", 7), anchor="w").pack(fill="x", pady=(1, 2))
+
+    tk.Frame(tactics_frame, height=1, bg=THEME["border"]).pack(fill="x", pady=4)
+
+    # 5줄: 연장 키퍼 교체 + 무승부 체크박스
     f_gk = tk.Frame(tactics_frame, bg=THEME["bg_main"])
-    f_gk.pack(fill="x", pady=(6, 2))
+    f_gk.pack(fill="x", pady=(2, 0))
     tk.Checkbutton(f_gk, variable=push_active['use_gk_sub'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], bd=0).pack(side="left")
-    tk.Label(f_gk, text="연장 키퍼 교체", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 9)).pack(side="left", padx=(0, 12))
-    tk.Label(f_gk, text="연장시간:", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(0, 2))
+    tk.Label(f_gk, text="연장 키퍼 교체", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 9)).pack(side="left", padx=(0, 10))
     tk.Entry(f_gk, textvariable=push_settings['gk_sub_minute'], width=4, justify='center', bg=THEME["bg_card"], fg=THEME["text_main"], bd=0, validate="key", validatecommand=vcmd).pack(side="left")
-    tk.Label(f_gk, text="분", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(3, 0))
+    tk.Label(f_gk, text="분", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8)).pack(side="left", padx=(2, 12))
+    chk_gk_draw = tk.Checkbutton(f_gk, variable=push_active['use_gk_sub_draw'], bg=THEME["bg_main"], selectcolor=THEME["bg_check"], activebackground=THEME["bg_main"], disabledforeground=THEME["gray"], bd=0)
+    chk_gk_draw.pack(side="left")
+    lbl_gk_draw = tk.Label(f_gk, text="무승부", fg=THEME["text_main"], bg=THEME["bg_main"], font=("맑은 고딕", 8))
+    lbl_gk_draw.pack(side="left")
+
+    def sync_gk_draw_state(*_args):
+        enabled = bool(push_active['use_gk_sub'].get())
+        chk_gk_draw.configure(state="normal" if enabled else "disabled")
+        lbl_gk_draw.configure(fg=THEME["text_main"] if enabled else THEME["gray"])
+
+    push_active['use_gk_sub'].trace_add('write', sync_gk_draw_state)
 
     off_frame = tk.LabelFrame(root, text=" AUTO SHUTDOWN ", font=("Consolas", 9, "bold"), fg=THEME["accent"], bg=THEME["bg_main"], bd=1, relief="ridge", padx=10, pady=10)
     btn_switch = tk.Button(off_frame, text="SYSTEM SHUTDOWN: OFF", font=("Consolas", 9, "bold"), bg=THEME["bg_main"], fg=THEME["text_title"], bd=0, cursor="hand2", command=lambda: toggle_auto_off(auto_exit_vars, btn_switch, THEME))
@@ -322,6 +373,7 @@ def start_ui():
     btn_toggle_exit.pack(fill="x", padx=15, pady=(2, 10))
 
     load_config(push_settings, push_active)
+    sync_gk_draw_state()
     update_geometry(root)
     root.resizable(False, False)
     root.protocol("WM_DELETE_WINDOW", lambda: [save_config(push_settings, push_active), root.destroy()])

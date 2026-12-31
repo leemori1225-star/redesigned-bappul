@@ -52,7 +52,8 @@ public final class ApiDtos {
             List<ScorerItem> liveMyScorers,
             List<ScorerItem> liveOppScorers,
             String screenshotBase64,
-            Boolean clearLiveMatch
+            Boolean clearLiveMatch,
+            Boolean clearRank
     ) {}
 
     public record LiveStatusDto(

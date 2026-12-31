@@ -40,6 +40,7 @@ _HANGUL_JONGSEONG = (
 _last_queued_ts = 0.0
 _last_diag_ts = 0.0
 _prev_anchor_visible = False
+_last_anchor_edge_ts = 0.0
 _burst_until = 0.0
 _goal_watch_until = 0.0
 _burst_captures = 0
@@ -362,15 +363,22 @@ def wait_until_idle(timeout=4.0):
     _idle_event.wait(timeout=timeout)
 
 
+def get_anchor_state():
+    """전술 변경 타이밍 동기화를 위한 읽기 전용 앵커 상태(노출 여부, 최근 False->True 전환 시각) 반환."""
+    with _lock:
+        return _prev_anchor_visible, _last_anchor_edge_ts
+
+
 def reset_scorers():
     """로비 진입 또는 경기 종료 시 누적 득점자 상태를 초기화하고 my_players를 다시 읽습니다."""
-    global _last_queued_ts, _prev_anchor_visible, _burst_until, _goal_watch_until, _burst_captures
+    global _last_queued_ts, _prev_anchor_visible, _last_anchor_edge_ts, _burst_until, _goal_watch_until, _burst_captures
     with _lock:
         _accumulated.clear()
         _seen_keys.clear()
         _hit_counts.clear()
         _last_queued_ts = 0.0
         _prev_anchor_visible = False
+        _last_anchor_edge_ts = 0.0
         _burst_until = 0.0
         _goal_watch_until = 0.0
         _burst_captures = 0
@@ -478,7 +486,7 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
     앵커가 안 보였다가 다시 뜨는 순간 8초간(또는 득점 스코어 증가 후 12초간) 0.45초 간격(최대 5회)으로
     득점자 영역을 캡처해 미니PC에서도 짧은 노출 창을 놓치지 않습니다.
     """
-    global _last_queued_ts, _last_diag_ts, _prev_anchor_visible, _burst_until, _goal_watch_until, _burst_captures
+    global _last_queued_ts, _last_diag_ts, _prev_anchor_visible, _last_anchor_edge_ts, _burst_until, _goal_watch_until, _burst_captures
     if not getattr(config, "SCORER_OCR_ENABLED", False):
         return False
 
@@ -505,7 +513,9 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
 
         # 앵커 미노출 -> 노출 전환(리플레이/세레머니 종료 직후) 시 집중 캡처 창 오픈
         if not _prev_anchor_visible:
-            _prev_anchor_visible = True
+            with _lock:
+                _prev_anchor_visible = True
+                _last_anchor_edge_ts = now
             _burst_until = now + _BURST_DURATION_SEC
             _burst_captures = 0
             _last_queued_ts = 0.0

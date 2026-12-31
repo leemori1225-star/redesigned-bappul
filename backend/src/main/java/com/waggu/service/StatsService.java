@@ -152,7 +152,11 @@ public class StatsService {
             }
         } else {
             if (req.currentPoint() != null) live.setCurrentPoint(req.currentPoint());
-            if (req.currentRank() != null) live.setCurrentRank(req.currentRank());
+            if (Boolean.TRUE.equals(req.clearRank())) {
+                live.setCurrentRank(null);
+            } else if (req.currentRank() != null) {
+                live.setCurrentRank(req.currentRank());
+            }
             if (live.getCurrentTier() != null && live.getCurrentTier().contains("챔피언스")) {
                 live.setPromotionPointsLeft(null);
             } else if (req.promotionPointsLeft() != null) {
@@ -186,6 +190,7 @@ public class StatsService {
         boolean pointChanged = !isLiveNonChamp && !Boolean.TRUE.equals(req.clearRankAndPoint())
                 && req.currentPoint() != null && !Objects.equals(prevLivePoint, req.currentPoint());
         boolean rankChanged = !isLiveNonChamp && !Boolean.TRUE.equals(req.clearRankAndPoint())
+                && !Boolean.TRUE.equals(req.clearRank())
                 && req.currentRank() != null && !Objects.equals(prevLiveRank, req.currentRank());
         if (pointChanged || rankChanged) {
             syncLatestMatchWithLobbySnapshot(nickname, req.currentPoint(), req.currentRank(), now);
@@ -490,7 +495,12 @@ public class StatsService {
             String normalizedTier = TierRankUtil.normalizeTier(tier);
             boolean nonChampRow = isNonChampionTier(normalizedTier);
             Integer point = nonChampRow ? null : (live != null && live.getCurrentPoint() != null ? live.getCurrentPoint() : latest.getPointAfter());
-            Integer currentRank = nonChampRow ? null : (live != null && live.getCurrentRank() != null ? live.getCurrentRank() : latest.getRankAfter());
+            boolean liveRankIsCurrent = live != null
+                    && live.getLastUpdatedAt() != null
+                    && !live.getLastUpdatedAt().isBefore(latest.getPlayedAt());
+            Integer currentRank = nonChampRow ? null
+                    : (liveRankIsCurrent ? live.getCurrentRank()
+                        : (live != null && live.getCurrentRank() != null ? live.getCurrentRank() : latest.getRankAfter()));
 
             rows.add(new ApiDtos.RankingRowDto(
                     0,

@@ -152,6 +152,7 @@ def report_live_status(
     current_rank=None,
     promotion_points_left=None,
     clear_rank_and_point=False,
+    clear_rank=False,
     opp_nickname=None,
     live_my_score=None,
     live_opp_score=None,
@@ -184,6 +185,8 @@ def report_live_status(
         payload["promotionPointsLeft"] = int(promotion_points_left)
     if clear_rank_and_point:
         payload["clearRankAndPoint"] = True
+    if clear_rank:
+        payload["clearRank"] = True
     if clear_live_match:
         payload["clearLiveMatch"] = True
     if opp_nickname is not None:

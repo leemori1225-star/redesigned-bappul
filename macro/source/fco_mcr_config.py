@@ -29,6 +29,7 @@ IMG_GK_FORMATION = "images/gk_formation.png"
 IMG_GK_SWAP = "images/gk_swap.png"
 IMG_GK_OK = "images/gk_ok.png"
 IMG_SCORER_ANCHOR = "images/scorer_anchor.png"
+IMG_UNRANKED = "images/unranked.png"
 
 # [내 팀 득점자 백그라운드 OCR 설정 - 무거울 경우 False로 끄기만 하면 완전 비활성화]
 SCORER_OCR_ENABLED = True
@@ -48,6 +49,7 @@ MY_SCORE_AREA = (790, 105, 138, 144)
 OPP_SCORE_AREA = (970, 110, 141, 130)
 
 RANK_AREA = (765, 370, 213, 91)
+REGION_RANK_UNRANKED = (765, 370, 225, 91) # '순위권 이탈' 템플릿/OCR 영역 (20261231/순위권이탈.png 실측)
 PK_MY_SCORE_AREA = (830, 230, 65, 40)
 PK_OPP_SCORE_AREA = (1020, 230, 65, 40)
 
@@ -65,6 +67,12 @@ GK_START_CLICK = (1350, 757)   # 선발 GK 줄 클릭
 GK_SUB_HOVER = (1350, 962)     # 교체 아래 4번째 줄(GK) 마우스 호버
 GK_OK_FALLBACK = (1564, 1030)  # 확인 버튼 중심
 GK_SUB_WAIT_TIMEOUT_SEC = 60   # 일시정지 예약 후 포메이션 화면 대기 최대 초
+
+# [전술 변경 타이밍/키 씹힘 보완 상수]
+TACTIC_KEY_HOLD_SEC = 0.20       # keyDown~keyUp 유지 시간
+TACTIC_RETRY_INTERVAL_SEC = 0.90 # 멱등 전술 키 2회 전송 간격
+TACTIC_ANCHOR_SETTLE_SEC = 0.50  # scorer_anchor False->True 전환 직후 대기
+TACTIC_SKIP_COOLDOWN_SEC = 0.30  # 스킵 키(Space/S/ESC) 직후 전술 입력 보호 간격
 
 # [자동진행을 위한 인식 좌표]
 REGION_LOBBY = (220, 120, 245, 95) # 공식경기 감독모드 홈 (요구사항3/공식경기 실측 기반)
@@ -128,13 +136,41 @@ class MacroState:
         self.current_rank = None
         self.promotion_points_left = None
         self.non_champ_streak = 0
+        self.unranked_streak = 0
+        self.is_unranked = False
         self.last_simple_action_hit = time.time()
         self.last_simple_fallback_ts = 0.0
+        self.last_skip_key_ts = 0.0
         self.live_my_score = None
         self.live_opp_score = None
         self.live_match_time = None
         self.opp_nickname = None
         self.opp_nickname_checked = False
+        self.active_tactic_key = None
+        self.pending_tactic = None
+        self.tactics_a_fired = False
+        self.tactics_b_fired = False
+        self.tactics_ab_fired = False
+        self.tactics_revert_done = False
+        self.tactics_tie_confirm_count = 0
+        self.gk_sub_pending = False
+        self.gk_sub_done = False
+        self.gk_sub_requested_at = 0.0
+        self.gk_sub_confirm_count = 0
+        self.match_started_at = 0.0
+        self.time_jump_candidate = None
+        self.time_jump_count = 0
+
+    def reset_match_runtime_state(self):
+        """로비 복귀 및 경기 종료 시 경기 단위 런타임 상태를 일괄 초기화합니다."""
+        self.tactics_changed = False
+        self.active_tactic_key = None
+        self.pending_tactic = None
+        self.tactics_a_fired = False
+        self.tactics_b_fired = False
+        self.tactics_ab_fired = False
+        self.tactics_revert_done = False
+        self.tactics_tie_confirm_count = 0
         self.gk_sub_pending = False
         self.gk_sub_done = False
         self.gk_sub_requested_at = 0.0

@@ -90,6 +90,44 @@ def check_inactivity(now):
 
 # --- [2. 게임 로직 처리 분리] ---
 
+_VALID_TACTIC_KEYS = set("0123456789abcdefghijklmnopqrstuvwxyz") | {f"f{i}" for i in range(1, 13)}
+
+def _normalize_tactic_key(raw):
+    key = str(raw or "").strip().lower()
+    return key if key in _VALID_TACTIC_KEYS else None
+
+def _is_unranked_rank(rank_crop_gray):
+    """로비 순위 영역이 '순위권 이탈'(또는 유사 문구)인지 템플릿 우선(+모호 구간 OCR 보조)으로 판별합니다."""
+    if rank_crop_gray is None or rank_crop_gray.size == 0:
+        return False
+    score_val = None
+    if os.path.exists(config.IMG_UNRANKED):
+        from fco_mcr_common import _load_gray_template
+        tmpl = _load_gray_template(config.IMG_UNRANKED)
+        if tmpl is not None:
+            ch, cw = rank_crop_gray.shape[:2]
+            th, tw = tmpl.shape[:2]
+            if ch >= th and cw >= tw:
+                res = cv2.matchTemplate(rank_crop_gray, tmpl, cv2.TM_CCOEFF_NORMED)
+                _, max_val, _, _ = cv2.minMaxLoc(res)
+                score_val = float(max_val)
+                if score_val >= 0.78:
+                    return True
+    # 템플릿이 없거나 매칭 점수가 애매한 구간(0.45~0.78)에서만 한글 OCR 보조 확인
+    if score_val is None or score_val >= 0.45:
+        try:
+            up = cv2.resize(rank_crop_gray, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+            _, bw = cv2.threshold(up, 150, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)
+            txt = pytesseract.image_to_string(bw, lang='kor', config='--psm 7').strip()
+            compact = re.sub(r"\s+", "", txt)
+            if any(kw in compact for kw in ("순위권", "이탈", "없음", "권밖")):
+                return True
+            if difflib.get_close_matches(compact, ["순위권이탈", "순위권없음", "순위권밖"], n=1, cutoff=0.55):
+                return True
+        except Exception:
+            pass
+    return False
+
 def _parse_promotion_points(remain_text):
     """'5승격까지4점', '승격까지16점' 등 OCR 문자열에서 승격까지 남은 점수를 추출합니다."""
     if not remain_text:
@@ -207,26 +245,43 @@ def process_lobby(labels, status_var, push_settings, push_active):
                 log_error("로비 점수 판독", e)
         
             try:
-                # 랭크 판독
-                rank_img = pyautogui.screenshot(region=config.RANK_AREA).convert('L')
-                rank_str = pytesseract.image_to_string(rank_img, config='--psm 10 -c tessedit_char_whitelist=0123456789').strip()
-                if rank_str.isdigit():
-                    curr_r = int(rank_str)
-                    config.state.current_rank = curr_r
-                    labels['rank'].set(f"현재 등수: {curr_r}등")
-        
-                    if push_active['use_rank'].get():
-                        target_r = int(push_settings['target_rank'].get() or 0)
-                        if curr_r <= target_r and config.state.last_pushed_rank != curr_r:
-                            send_push(f"[순위 알림] 현재 {curr_r}위입니다! (설정: {target_r}위 이내)")
-                            config.state.last_pushed_rank = curr_r
-        
-                    if push_active['use_goal'].get():
-                        goal_r = int(push_settings['goal_rank'].get() or 0)
-                        if curr_r <= goal_r:
-                            status_var.set("목표 순위 달성!")
-                            send_push(f"[완료] 목표 순위({curr_r}위) 달성으로 종료합니다.")
-                            return False # 매크로 종료 신호
+                # 랭크 판독 ('순위권 이탈' 먼저 판별 -> 숫자 오인식/목표 순위 오종료 방지)
+                rank_wide = np.array(pyautogui.screenshot(region=config.REGION_RANK_UNRANKED).convert('L'))
+                if _is_unranked_rank(rank_wide):
+                    config.state.unranked_streak += 1
+                    if config.state.unranked_streak >= 2 or config.state.current_rank is None:
+                        config.state.is_unranked = True
+                        config.state.current_rank = None
+                        labels['rank'].set("현재 등수: 순위권 밖")
+                    else:
+                        log_debug("로비 순위 '순위권 이탈' 감지 (확인 1/2)")
+                else:
+                    config.state.unranked_streak = 0
+                    config.state.is_unranked = False
+                    # 기존 RANK_AREA 폭만 슬라이싱해 숫자 판독 (--psm 7로 다자리 순위 인식률 개선)
+                    rw = config.RANK_AREA[2]
+                    rank_crop = rank_wide[:, :rw]
+                    rank_str = pytesseract.image_to_string(
+                        rank_crop,
+                        config='--psm 7 -c tessedit_char_whitelist=0123456789',
+                    ).strip()
+                    if rank_str.isdigit() and int(rank_str) > 0:
+                        curr_r = int(rank_str)
+                        config.state.current_rank = curr_r
+                        labels['rank'].set(f"현재 등수: {curr_r}등")
+            
+                        if push_active['use_rank'].get():
+                            target_r = int(push_settings['target_rank'].get() or 0)
+                            if curr_r <= target_r and config.state.last_pushed_rank != curr_r:
+                                send_push(f"[순위 알림] 현재 {curr_r}위입니다! (설정: {target_r}위 이내)")
+                                config.state.last_pushed_rank = curr_r
+            
+                        if push_active['use_goal'].get():
+                            goal_r = int(push_settings['goal_rank'].get() or 0)
+                            if curr_r <= goal_r:
+                                status_var.set("목표 순위 달성!")
+                                send_push(f"[완료] 목표 순위({curr_r}위) 달성으로 종료합니다.")
+                                return False # 매크로 종료 신호
             except Exception as e:
                 log_error("로비 랭크 판독", e)
             
@@ -293,6 +348,7 @@ def process_lobby(labels, status_var, push_settings, push_active):
         current_rank=config.state.current_rank,
         promotion_points_left=config.state.promotion_points_left,
         clear_rank_and_point=is_confirmed_non_champ,
+        clear_rank=config.state.is_unranked and not is_confirmed_non_champ,
         force=False,
     )
 
@@ -353,7 +409,7 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
                 opp_score=int(opp_s),
                 tier=current_tier,
                 point_after=config.state.current_point if is_champ_tier else None,
-                rank_after=config.state.current_rank if is_champ_tier else None,
+                rank_after=config.state.current_rank if (is_champ_tier and not config.state.is_unranked) else None,
                 promotion_points_left=None if is_champ_tier else config.state.promotion_points_left,
                 opponent_nickname=config.state.opp_nickname,
                 my_scorers=scorers.get_my_scorers(max_count=int(my_s)),
@@ -538,8 +594,119 @@ def _match_simple_group(frame, names, confidence, use_fallback=False):
                 return img
     return None
 
-def process_simple_actions(status_var, check_score, change_succes, push_settings):
-    """단순 이미지 인식 및 키보드 입력(Space, S, ESC, 전술 변경)을 처리합니다."""
+def _queue_tactic_change(key, reason, label_desc):
+    """전술 변경 요청을 대기열에 등록합니다 (동일 전술 키 중복 입력 방지 + 멱등 2회 전송)."""
+    if not key:
+        return
+    if key == config.state.active_tactic_key:
+        log_debug(f"전술 변경 생략({reason}): 이미 활성 전술 키 '{key}' ({label_desc})")
+        if reason in ("A", "B"):
+            config.state.tactics_ab_fired = True
+            config.state.tactics_changed = True
+        return
+    config.state.pending_tactic = {
+        "key": key,
+        "reason": reason,
+        "desc": label_desc,
+        "sends_left": 2,
+        "next_send_at": 0.0,
+    }
+    log_debug(f"전술 변경 예약({reason}): '{key}' ({label_desc})")
+
+
+def _evaluate_tactics_trigger(my_live, opp_live, cur_min, push_settings, push_active):
+    """A/B OR(우선순위 B > A) 및 C(동점 원복 1회) 전술 변경 조건을 평가합니다."""
+    diff = my_live - opp_live
+    try:
+        # B 조건: M분 이상 경과 AND K점 차 이상 열세 -> 전술 Y (우선순위 B > A)
+        b_triggered = False
+        if push_active['use_tactics_b'].get() and not config.state.tactics_b_fired:
+            b_min_raw = str(push_settings['tactics_b_minute'].get()).strip()
+            b_diff_raw = str(push_settings['tactics_b_diff'].get()).strip()
+            b_min = int(b_min_raw) if b_min_raw.isdigit() else 60
+            b_diff = int(b_diff_raw) if b_diff_raw.isdigit() else 1
+            b_key = _normalize_tactic_key(push_settings['tactics_b_key'].get())
+            if b_key and cur_min is not None and cur_min >= b_min and -10 <= diff <= -abs(b_diff):
+                config.state.tactics_b_fired = True
+                config.state.tactics_a_fired = True  # B 우선: 이후 A가 덮어쓰지 못하도록 잠금
+                b_triggered = True
+                _queue_tactic_change(b_key, "B", f"{cur_min}분+ & {diff}점")
+
+        # A 조건: N점 차 이상 열세 -> 전술 X (B가 이미 실행됐으면 덮어쓰지 않음)
+        if (
+            not b_triggered
+            and push_active['use_tactics'].get()
+            and not config.state.tactics_a_fired
+            and not config.state.tactics_b_fired
+        ):
+            diff_val = str(push_settings['score_diff'].get()).strip()
+            diff_int = int(diff_val) if diff_val.isdigit() else 2
+            a_key = _normalize_tactic_key(push_settings['tactics'].get())
+            if a_key and -10 <= diff <= -abs(diff_int):
+                config.state.tactics_a_fired = True
+                _queue_tactic_change(a_key, "A", f"{diff}점 열세")
+
+        # C 조건: A/B 실행 이후 동점 시 원복 -> 전술 Z (연속 2틱 동점 확인, 경기당 1회)
+        if (
+            push_active['use_tactics_revert'].get()
+            and config.state.tactics_ab_fired
+            and not config.state.tactics_revert_done
+        ):
+            if my_live == opp_live:
+                config.state.tactics_tie_confirm_count += 1
+                if config.state.tactics_tie_confirm_count >= 2:
+                    config.state.tactics_tie_confirm_count = 0
+                    z_key = _normalize_tactic_key(push_settings['tactics_revert_key'].get())
+                    config.state.tactics_revert_done = True
+                    if z_key:
+                        _queue_tactic_change(z_key, "C", f"동점 원복 {my_live}:{opp_live}")
+            else:
+                config.state.tactics_tie_confirm_count = 0
+        else:
+            config.state.tactics_tie_confirm_count = 0
+    except Exception as e:
+        log_error("전술 조건 체크", e)
+
+
+def _process_pending_tactic(status_var):
+    """scorer_anchor 노출 상태에 맞춰 대기 중인 전술 키를 유지 입력(0.20s) + 0.90s 간격 2회 전송합니다."""
+    pending = config.state.pending_tactic
+    if not pending:
+        return
+    now_ts = time.time()
+    anchor_visible, last_edge_ts = scorers.get_anchor_state()
+    if not anchor_visible:
+        return
+    # 리플레이/세레머니 종료 직후 앵커 전환 시 0.50초 안정화 대기 (득점자 기록 타이밍과 동기화)
+    if last_edge_ts > 0.0 and (now_ts - last_edge_ts) < config.TACTIC_ANCHOR_SETTLE_SEC:
+        return
+    # 스킵 키(Space/S/ESC) 입력 직후 0.30초 이내 겹침 방지
+    if (now_ts - config.state.last_skip_key_ts) < config.TACTIC_SKIP_COOLDOWN_SEC:
+        return
+    if now_ts < pending["next_send_at"]:
+        return
+
+    key = pending["key"]
+    reason = pending["reason"]
+    attempt = 3 - pending["sends_left"]
+    status_var.set(f"● 전술변경({reason}:{key})")
+    _press_key_hold(key, config.TACTIC_KEY_HOLD_SEC)
+    config.state.last_simple_action_hit = now_ts
+    config.state.active_tactic_key = key
+    if reason in ("A", "B"):
+        config.state.tactics_ab_fired = True
+        config.state.tactics_changed = True
+    log_debug(f"전술 변경 실행({reason}) {attempt}/2: '{key}' (hold={config.TACTIC_KEY_HOLD_SEC:.2f}s, {pending['desc']})")
+
+    pending["sends_left"] -= 1
+    if pending["sends_left"] > 0:
+        pending["next_send_at"] = now_ts + config.TACTIC_RETRY_INTERVAL_SEC
+    else:
+        config.state.pending_tactic = None
+
+
+def process_simple_actions(status_var):
+    """단순 이미지 인식(Space, S, ESC), 득점자 앵커 체크, 동기화된 전술 변경을 처리합니다."""
     try:
         frame = capture_gray_frame()
         now_ts = time.time()
@@ -550,39 +717,33 @@ def process_simple_actions(status_var, check_score, change_succes, push_settings
         if use_fallback:
             config.state.last_simple_fallback_ts = now_ts
 
-        # 전술 변경 체크
-        is_change = find_image_in_frame(frame, config.IMG_TACTICS, 0.7, region=config.REGION_TACTICS) if check_score else None
-
-        # 내 팀 득점자 앵커 체크 (백그라운드 OCR - 메인 루프 지연 없음)
+        # 내 팀 득점자 앵커 체크 (백그라운드 OCR + 전술 변경 타이밍 동기화 소스)
         scorers.check_and_queue_scorers(frame, my_score=config.state.live_my_score)
         
         # 키 입력 체크 (루프당 캡처 1회 + region 슬라이싱, fhd2/fhd7 제거)
         if _match_simple_group(frame, ('fhd4', 'fhd5', 'fhd8', 'fhd9'), 0.7, use_fallback):
             config.state.last_simple_action_hit = now_ts
+            config.state.last_skip_key_ts = now_ts
             status_var.set("● 스페이스바 이미지 인식")
             pydirectinput.press('space')
             time.sleep(random.uniform(*config.DELAY_SHORT))
         elif _match_simple_group(frame, ('fhds', 'fhdskip'), 0.7, use_fallback):
             config.state.last_simple_action_hit = now_ts
+            config.state.last_skip_key_ts = now_ts
             status_var.set("● S 이미지 인식")
             pydirectinput.press('s')
             time.sleep(random.uniform(*config.DELAY_MIDDLE))
         elif _match_simple_group(frame, ('fhdesc', 'fhdesc2'), 0.85, use_fallback):
             config.state.last_simple_action_hit = now_ts
+            config.state.last_skip_key_ts = now_ts
             status_var.set("● ESC 이미지 인식")
             pydirectinput.press('esc')
             time.sleep(random.uniform(*config.DELAY_SHORT))
-        elif is_change and change_succes is None:
-            config.state.last_simple_action_hit = now_ts
-            status_var.set("● 전술변경")
-            c_value = push_settings['tactics'].get()
-            pydirectinput.press(c_value)
-            time.sleep(random.uniform(*config.DELAY_SHORT))
-            log_debug(f"전술변경 인식 성공: {c_value}")
-            return True # change_succes 업데이트 반환
+
+        # 스킵 키 elif 체인과 분리해 전술 변경 우선순위 기아 방지
+        _process_pending_tactic(status_var)
     except Exception as e:
         log_error("단순 액션 처리", e)
-    return change_succes
 
 # --- [3. 메인 루프 (최적화 됨)] ---
 
@@ -591,8 +752,6 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
     config.state.start_timestamp = time.time()
     config.state.last_update_time = time.time()
     
-    check_score = None
-    change_succes = None
     last_live_score_check = 0.0
     last_time_ocr_check = 0.0
 
@@ -611,6 +770,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 current_rank=config.state.current_rank,
                 promotion_points_left=config.state.promotion_points_left,
                 clear_rank_and_point=is_non_champ_hb,
+                clear_rank=config.state.is_unranked and not is_non_champ_hb,
                 live_my_score=config.state.live_my_score,
                 live_opp_score=config.state.live_opp_score,
                 match_time_text=config.state.live_match_time,
@@ -636,15 +796,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 #log_debug("로비 인식 성공")
                 config.state.last_simple_action_hit = time.time()
                 scorers.reset_scorers()
-                check_score = change_succes = None
-                config.state.tactics_changed = False
-                config.state.gk_sub_pending = False
-                config.state.gk_sub_done = False
-                config.state.gk_sub_requested_at = 0.0
-                config.state.gk_sub_confirm_count = 0
-                config.state.match_started_at = 0.0
-                config.state.time_jump_candidate = None
-                config.state.time_jump_count = 0
+                config.state.reset_match_runtime_state()
                 if config.state.live_my_score is not None or config.state.live_opp_score is not None or config.state.live_match_time is not None or config.state.opp_nickname is not None:
                     config.state.live_my_score = None
                     config.state.live_opp_score = None
@@ -657,6 +809,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                         current_tier=valid_tier,
                         current_point=config.state.current_point,
                         current_rank=config.state.current_rank,
+                        clear_rank=config.state.is_unranked and not is_non_champ_hb,
                         clear_live_match=True,
                         force=True,
                     )
@@ -741,32 +894,19 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             live_my_scorers=scorers.get_my_scorers(max_count=my_live),
                             force=True,
                         )
-                    if push_active['use_tactics'].get() and check_score is None:
-                        is_lose_state = my_live - opp_live
-                        try:
-                            # UI에서 입력한 점수차이 가져오기 (비어있으면 기본값 2)
-                            diff_val = push_settings['score_diff'].get()
-                            diff_int = int(diff_val) if str(diff_val).isdigit() else 2
-                            target_score = -abs(diff_int) # 2 입력 시 -2로 변환
+                    cur_min = _parse_match_minute(config.state.live_match_time)
+                    _evaluate_tactics_trigger(my_live, opp_live, cur_min, push_settings, push_active)
 
-                            # 점수 차이가 타겟 이하일 때 발동 (예: -5점부터 -2점 사이)
-                            if -5 <= is_lose_state <= target_score:
-                                if not config.state.tactics_changed:
-                                    config.state.tactics_changed = True
-                                    check_score = True
-                                    #log_debug(f"현재 스코어 열세: {is_lose_state} (전술 변경 트리거: {target_score}점 차 이하)")
-                        except Exception as e:
-                            log_error("전술 점수차 체크", e)
-
-                    # 3.5. 연장 무승부 키퍼 교체 트리거 (설정 시간 ~ 120분, 1경기 1회, 오인식 방어: 4분 경과 하한 + 연속 2회 확인)
+                    # 3.5. 연장 키퍼 교체 트리거 (설정 시간 ~ 120분, 1경기 1회, '무승부' 옵션 분기, 오인식 방어: 4분 경과 하한 + 연속 2회 확인)
                     if push_active['use_gk_sub'].get() and not config.state.gk_sub_done and not config.state.gk_sub_pending:
                         try:
                             gk_min_raw = str(push_settings['gk_sub_minute'].get()).strip()
                             target_gk_min = int(gk_min_raw) if gk_min_raw.isdigit() else 110
-                            cur_min = _parse_match_minute(config.state.live_match_time)
                             real_elapsed = now_ts - config.state.match_started_at if config.state.match_started_at > 0 else 0.0
                             elapsed_ok = (target_gk_min < 90) or (real_elapsed >= 240.0)
-                            if my_live == opp_live and elapsed_ok and cur_min is not None and target_gk_min <= cur_min <= 120:
+                            need_draw = bool(push_active['use_gk_sub_draw'].get())
+                            score_ok = (my_live == opp_live) if need_draw else True
+                            if score_ok and elapsed_ok and cur_min is not None and target_gk_min <= cur_min <= 120:
                                 config.state.gk_sub_confirm_count += 1
                                 if config.state.gk_sub_confirm_count >= 2:
                                     config.state.gk_sub_confirm_count = 0
@@ -774,7 +914,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                                     config.state.gk_sub_pending = True
                                     config.state.gk_sub_requested_at = time.time()
                                     status_var.set(f"● 연장 키퍼 교체 예약 ({cur_min}분, ESC)")
-                                    log_debug(f"연장 키퍼 교체 트리거: {my_live}:{opp_live}, {config.state.live_match_time} (기준 {target_gk_min}분, 경과 {int(real_elapsed)}s, hold=0.30s)")
+                                    log_debug(f"연장 키퍼 교체 트리거: {my_live}:{opp_live}, {config.state.live_match_time} (기준 {target_gk_min}분, 무승부조건={need_draw}, 경과 {int(real_elapsed)}s, hold=0.30s)")
                                     continue
                                 else:
                                     log_debug(f"연장 키퍼 교체 조건 확인(1/2): {my_live}:{opp_live}, {config.state.live_match_time} (경과 {int(real_elapsed)}s)")
@@ -792,13 +932,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 config.state.live_my_score = None
                 config.state.live_opp_score = None
                 config.state.live_match_time = None
-                config.state.gk_sub_pending = False
-                config.state.gk_sub_done = False
-                config.state.gk_sub_requested_at = 0.0
-                config.state.gk_sub_confirm_count = 0
-                config.state.match_started_at = 0.0
-                config.state.time_jump_candidate = None
-                config.state.time_jump_count = 0
+                config.state.reset_match_runtime_state()
                 api.report_live_status(
                     running=config.state.is_active,
                     status_text="● 경기 종료 - 결과 기록 중",
@@ -813,8 +947,8 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 config.state.opp_nickname_checked = False
                 continue # 결과 기록 후 루프 처음으로
 
-            # 5. 기타 단순 액션 처리 (버튼 클릭 등)
-            change_succes = process_simple_actions(status_var, check_score, change_succes, push_settings)
+            # 5. 기타 단순 액션 처리 (버튼 클릭 + 동기화된 전술 변경)
+            process_simple_actions(status_var)
 
         except Exception as e:
             # 예상치 못한 심각한 에러가 나더라도 루프가 죽지 않도록 최상단에서 방어
