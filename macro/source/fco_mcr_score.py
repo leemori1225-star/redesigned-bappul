@@ -214,6 +214,42 @@ def read_opp_nickname(region=None):
         return None
 
 
+def read_opp_match_nickname(region=None):
+    """매칭 '팀 정보' 화면 우측 상대 닉네임(1차 인식)을 읽습니다.
+
+    실패 시 None을 반환해 기존 인게임 상단 스코어보드 OCR이 폴백으로 동작하도록 합니다.
+    """
+    try:
+        pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
+        target_region = region or config.OPP_MATCH_NICK_AREA
+        arr = np.array(pyautogui.screenshot(region=target_region).convert('L'))
+        up = cv2.resize(arr, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+        _, bw = cv2.threshold(up, 160, 255, cv2.THRESH_BINARY)
+        inv = 255 - bw
+        padded = cv2.copyMakeBorder(inv, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+
+        def _clean(s):
+            s = re.sub(r'\s+', '', (s or '').strip())
+            return re.sub(r'[^가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9]', '', s)
+
+        raw_ke = pytesseract.image_to_string(padded, lang='kor+eng', config='--psm 7 --oem 3 -c preserve_interword_spaces=0').strip()
+        cleaned = _clean(raw_ke)
+        # 한글이 전혀 없으면 순수 영문/숫자 전용으로 1회 재판독 ('CitvOfMatch' 등 오인식 방지)
+        if cleaned and not re.search(r'[가-힣ㄱ-ㅎㅏ-ㅣ]', cleaned):
+            eng_cfg = (
+                '--psm 7 --oem 3 -c preserve_interword_spaces=0 '
+                '-c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+            )
+            raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg).strip()
+            cleaned = _clean(raw_e) or cleaned
+
+        if not cleaned or len(cleaned) > 30:
+            return None
+        return cleaned
+    except Exception:
+        return None
+
+
 def read_opp_match_point(region=None, min_blue_px=150):
     """매칭 '팀 정보' 화면 우측 상대 점수(예: '1189점')를 파란색 픽셀 확인 후 OCR로 읽습니다.
 

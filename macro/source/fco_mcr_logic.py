@@ -1,6 +1,6 @@
 import pyautogui, pydirectinput, time, random, requests, subprocess, cv2, psutil, pytesseract, traceback
 from datetime import datetime
-from fco_mcr_score import get_live_score, is_check_score, read_match_time, read_opp_match_point, read_opp_nickname, recognize_score, capture_unrecognized_images
+from fco_mcr_score import get_live_score, is_check_score, read_match_time, read_opp_match_nickname, read_opp_match_point, read_opp_nickname, recognize_score, capture_unrecognized_images
 from fco_mcr_common import find_image, capture_gray_frame, find_image_in_frame
 import fco_mcr_config as config
 import fco_mcr_api as api
@@ -734,9 +734,16 @@ def process_simple_actions(status_var):
                 config.state.opp_point = opp_pt
                 config.state.opp_point_checked = True
                 log_debug(f"상대 점수 인식: {opp_pt}점")
+                if not config.state.opp_nickname_checked:
+                    opp_nick = read_opp_match_nickname()
+                    if opp_nick:
+                        config.state.opp_nickname = opp_nick
+                        config.state.opp_nickname_checked = True
+                        log_debug(f"상대 닉네임 인식(팀 정보): {opp_nick}")
                 api.report_live_status(
                     running=config.state.is_active,
                     status_text="● 매칭 완료 - 경기 준비 중",
+                    opp_nickname=config.state.opp_nickname,
                     opp_point=opp_pt,
                     force=True,
                 )
