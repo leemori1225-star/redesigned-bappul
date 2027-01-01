@@ -33,13 +33,129 @@ def get_live_score():
         return None
 
 
-def read_opp_nickname(region=None):
-    """상단 스코어보드 상대 닉네임(참고용)을 경기당 1회 OCR로 읽습니다.
+def _ocr_hybrid_nickname(inv, runs, is_ascii_band, wide_w=44, merge_max_w=64, merge_gap=10):
+    """4x/3x 반전 이진화 이미지와 글자 런 목록에서 kor/eng 혼합 스팬을 분리해 OCR합니다."""
+    padded = cv2.copyMakeBorder(inv, 25, 25, 25, 25, cv2.BORDER_CONSTANT, value=255)
 
-    순수 한글은 kor+eng 결과를 그대로 사용하고, 순수 영문/숫자는 eng 전용으로 재판독합니다.
-    한글+영문 혼합 닉네임은 4x+Otsu 반전 이미지의 세로 빈 열 기준으로 폭별 스팬을 분리해
-    한글(kor) / 영문·숫자(eng) 전용 --psm 7로 읽으며, 한글 수가 줄어들면 원본 결과로 폴백합니다.
-    """
+    def _clean_nick(s):
+        s = re.sub(r'\s+', '', (s or '').strip())
+        return re.sub(r'[^가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9]', '', s)
+
+    def _count_kor(s):
+        return len(re.findall(r'[가-힣]', s))
+
+    ke_cfg = '--psm 7 --oem 3 -c preserve_interword_spaces=0'
+    kor_cfg = '--psm 7 --oem 3 -c preserve_interword_spaces=0'
+    eng_cfg = (
+        '--psm 7 --oem 3 -c preserve_interword_spaces=0 '
+        '-c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
+    )
+
+    # 1차 전체 라인 OCR (kor+eng)
+    raw_ke = pytesseract.image_to_string(padded, lang='kor+eng', config=ke_cfg).strip()
+    ke_clean = _clean_nick(raw_ke)
+    ke_kor_cnt = _count_kor(ke_clean)
+
+    # 순수 한글(영문/숫자/오인식 기호 없음) -> 즉시 반환
+    if ke_clean and not re.search(r'[0-9a-zA-Z*{}\[\]<>《》|+_\\/~`^@#$%『』]', raw_ke):
+        return ke_clean
+
+    result = ke_clean
+    has_wide_run = any(r['w'] >= wide_w for r in runs)
+
+    # 한글도 없고 넓은 글자도 없으면 순수 영문/숫자 -> eng 전용 재판독
+    if ke_kor_cnt == 0 and not has_wide_run:
+        raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
+        return _clean_nick(raw_e) or ke_clean
+
+    if not runs or len(runs) > 24:
+        return result
+
+    # 한글 분리 음절(예: '마' -> 'ㅁ' + 'ㅏ', '미' -> 'ㅁ' + 'ㅣ')만 병합
+    merged = []
+    for r in runs:
+        if merged:
+            prev = merged[-1]
+            gap = r['x0'] - prev['x1']
+            comb_w = r['x1'] - prev['x0']
+            if gap <= merge_gap and comb_w <= merge_max_w and (not is_ascii_band(prev) or not is_ascii_band(r)):
+                prev['x1'] = r['x1']
+                prev['w'] = comb_w
+                prev['y0'] = min(prev['y0'], r['y0'])
+                prev['y1'] = max(prev['y1'], r['y1'])
+                prev['h'] = prev['y1'] - prev['y0'] + 1
+                continue
+        merged.append(dict(r))
+
+    def _classify_run(r):
+        if not is_ascii_band(r):
+            return 'kor'
+        if r['w'] < wide_w:
+            return 'eng'
+        # 기준선 안의 넓은 글자('W', 'M' 등)는 kor vs eng 신뢰도 비교로 판별
+        sub = cv2.copyMakeBorder(inv[:, r['x0']:r['x1']], 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+        dk = pytesseract.image_to_data(sub, lang='kor', config='--psm 10 --oem 3', output_type=pytesseract.Output.DICT)
+        de = pytesseract.image_to_data(
+            sub, lang='eng',
+            config='--psm 10 --oem 3 -c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
+            output_type=pytesseract.Output.DICT,
+        )
+        k_best = max(((int(dk['conf'][i]), dk['text'][i].strip()) for i in range(len(dk['text'])) if dk['text'][i].strip()), default=(-1, ''))
+        e_best = max(((int(de['conf'][i]), de['text'][i].strip()) for i in range(len(de['text'])) if de['text'][i].strip()), default=(-1, ''))
+        if k_best[0] < 0 and e_best[0] < 0:
+            return 'ambig'
+        if e_best[1] and re.fullmatch(r'[A-Za-z0-9]', e_best[1]) and e_best[0] > k_best[0]:
+            return 'eng'
+        return 'kor'
+
+    kinds = [_classify_run(r) for r in merged]
+    # 'M'(BMW)처럼 kor/eng 단독 판정이 모두 비는 기준선 글자는 인접 글자가 eng면 eng로 합류
+    for idx, kind in enumerate(kinds):
+        if kind == 'ambig':
+            left_eng = idx > 0 and kinds[idx - 1] == 'eng'
+            right_eng = (idx + 1) < len(kinds) and kinds[idx + 1] == 'eng'
+            kinds[idx] = 'eng' if (left_eng or right_eng) else 'kor'
+
+    spans = []
+    for r, kind in zip(merged, kinds):
+        if spans and spans[-1]['kind'] == kind:
+            spans[-1]['x1'] = r['x1']
+        else:
+            spans.append({'kind': kind, 'x0': r['x0'], 'x1': r['x1']})
+
+    if len(spans) == 1:
+        if spans[0]['kind'] == 'eng':
+            raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
+            result = _clean_nick(raw_e) or ke_clean
+        else:
+            raw_k = pytesseract.image_to_string(padded, lang='kor', config=kor_cfg)
+            rk_clean = _clean_nick(raw_k)
+            if rk_clean and _count_kor(rk_clean) >= ke_kor_cnt:
+                result = rk_clean
+    else:
+        parts = []
+        for sp in spans:
+            sub = cv2.copyMakeBorder(
+                inv[:, sp['x0']:sp['x1']], 20, 20, 20, 20,
+                cv2.BORDER_CONSTANT, value=255,
+            )
+            if sp['kind'] == 'kor':
+                t = _clean_nick(pytesseract.image_to_string(sub, lang='kor', config=kor_cfg))
+            else:
+                t = _clean_nick(pytesseract.image_to_string(sub, lang='eng', config=eng_cfg))
+            if not t:
+                t = _clean_nick(pytesseract.image_to_string(sub, lang='kor+eng', config=ke_cfg))
+            parts.append(t)
+        hybrid = _clean_nick(''.join(parts))
+        # 안전장치: 분리 과정에서 한글 음절이 깨져 한글 개수가 줄어들면 원본 kor+eng 결과 유지
+        if hybrid and _count_kor(hybrid) >= ke_kor_cnt:
+            result = hybrid
+
+    return result
+
+
+def read_opp_nickname(region=None):
+    """상단 스코어보드 상대 닉네임(폴백 인식)을 OCR로 읽습니다."""
     try:
         pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
         target_region = region or config.IN_OPP_NICK_AREA
@@ -52,7 +168,6 @@ def read_opp_nickname(region=None):
         inv = 255 - bw
 
         # 2. 세로 빈 열 기준으로 글자 런(x/y 범위) 추출 및 클럽/티어 엠블럼 아이콘 제거
-        #    (실측: 드록바.png 엠블럼 w=87, h=76 / 일반 한글 max w<=64, h<=66)
         ink = (inv == 0).astype(np.uint8)
         col_sum = ink.sum(axis=0)
         raw_runs = []
@@ -79,134 +194,15 @@ def read_opp_nickname(region=None):
             if hh >= 70:
                 inv[:, a:b] = 255
                 continue
-            runs.append({
-                'x0': a, 'x1': b, 'w': ww,
-                'y0': int(ys[0]), 'y1': int(ys[-1]),
-                'h': hh,
-            })
+            runs.append({'x0': a, 'x1': b, 'w': ww, 'y0': int(ys[0]), 'y1': int(ys[-1]), 'h': hh})
 
-        padded = cv2.copyMakeBorder(inv, 25, 25, 25, 25, cv2.BORDER_CONSTANT, value=255)
+        # FC 온라인 4배 확대(높이 22px) 스코어보드 영문·숫자 기준선 (A,G,W,f,c,2 실측: y1≈71, h<=59)
+        def _is_ascii_band(r):
+            return (68 <= r['y1'] <= 73) and (r['h'] <= 61)
 
-        def _clean_nick(s):
-            s = re.sub(r'\s+', '', (s or '').strip())
-            return re.sub(r'[^가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9]', '', s)
-
-        def _count_kor(s):
-            return len(re.findall(r'[가-힣]', s))
-
-        ke_cfg = '--psm 7 --oem 3 -c preserve_interword_spaces=0'
-        kor_cfg = '--psm 7 --oem 3 -c preserve_interword_spaces=0'
-        eng_cfg = (
-            '--psm 7 --oem 3 -c preserve_interword_spaces=0 '
-            '-c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-        )
-
-        # 3. 1차 전체 라인 OCR (kor+eng, 엠블럼 제거된 이미지)
-        raw_ke = pytesseract.image_to_string(padded, lang='kor+eng', config=ke_cfg).strip()
-        ke_clean = _clean_nick(raw_ke)
-        ke_kor_cnt = _count_kor(ke_clean)
-
-        # 순수 한글(영문/숫자/오인식 기호 없음) -> 즉시 반환
-        if ke_clean and not re.search(r'[0-9a-zA-Z*{}\[\]<>《》|+_\\/~`^@#$%『』]', raw_ke):
-            result = ke_clean
-        else:
-            # 4. 혼합 / 영문 분기 처리
-            result = ke_clean
-
-            # FC 온라인 4배 확대(높이 22px) 스코어보드 영문·숫자 기준선 (A,G,W,f,c,2 실측: y1≈71, h<=59)
-            def _is_ascii_band(r):
-                return (68 <= r['y1'] <= 73) and (r['h'] <= 61)
-
-            has_wide_run = any(r['w'] >= 44 for r in runs)
-
-            # 한글도 없고 넓은(>=44px) 글자도 없으면 순수 영문/숫자 -> eng 전용 재판독
-            if ke_kor_cnt == 0 and not has_wide_run:
-                raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
-                result = _clean_nick(raw_e) or ke_clean
-            elif runs and len(runs) <= 24:
-                # 한글 분리 음절(예: '마' -> 'ㅁ'(y1=59) + 'ㅏ'(h=65))만 병합 (영문 'AGW'/'fc2'는 기준선 일치로 미병합)
-                merged = []
-                for r in runs:
-                    if merged:
-                        prev = merged[-1]
-                        gap = r['x0'] - prev['x1']
-                        comb_w = r['x1'] - prev['x0']
-                        if gap <= 10 and comb_w <= 64 and (not _is_ascii_band(prev) or not _is_ascii_band(r)):
-                            prev['x1'] = r['x1']
-                            prev['w'] = comb_w
-                            prev['y0'] = min(prev['y0'], r['y0'])
-                            prev['y1'] = max(prev['y1'], r['y1'])
-                            prev['h'] = prev['y1'] - prev['y0'] + 1
-                            continue
-                    merged.append(dict(r))
-
-                def _classify_run(r):
-                    if not _is_ascii_band(r):
-                        return 'kor'
-                    if r['w'] < 44:
-                        return 'eng'
-                    # 기준선 안의 넓은 글자('W'=61px, 'M'=50px 등)는 kor vs eng 신뢰도 비교로 판별
-                    sub = cv2.copyMakeBorder(inv[:, r['x0']:r['x1']], 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
-                    dk = pytesseract.image_to_data(sub, lang='kor', config='--psm 10 --oem 3', output_type=pytesseract.Output.DICT)
-                    de = pytesseract.image_to_data(
-                        sub, lang='eng',
-                        config='--psm 10 --oem 3 -c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789',
-                        output_type=pytesseract.Output.DICT,
-                    )
-                    k_best = max(((int(dk['conf'][i]), dk['text'][i].strip()) for i in range(len(dk['text'])) if dk['text'][i].strip()), default=(-1, ''))
-                    e_best = max(((int(de['conf'][i]), de['text'][i].strip()) for i in range(len(de['text'])) if de['text'][i].strip()), default=(-1, ''))
-                    if k_best[0] < 0 and e_best[0] < 0:
-                        return 'ambig'
-                    if e_best[1] and re.fullmatch(r'[A-Za-z0-9]', e_best[1]) and e_best[0] > k_best[0]:
-                        return 'eng'
-                    return 'kor'
-
-                kinds = [_classify_run(r) for r in merged]
-                # 'M'(BMW)처럼 kor/eng 단독 판정이 모두 비는 기준선 글자는 인접 글자가 eng면 eng로 합류
-                for idx, kind in enumerate(kinds):
-                    if kind == 'ambig':
-                        left_eng = idx > 0 and kinds[idx - 1] == 'eng'
-                        right_eng = (idx + 1) < len(kinds) and kinds[idx + 1] == 'eng'
-                        kinds[idx] = 'eng' if (left_eng or right_eng) else 'kor'
-
-                spans = []
-                for r, kind in zip(merged, kinds):
-                    if spans and spans[-1]['kind'] == kind:
-                        spans[-1]['x1'] = r['x1']
-                    else:
-                        spans.append({'kind': kind, 'x0': r['x0'], 'x1': r['x1']})
-
-                if len(spans) == 1:
-                    if spans[0]['kind'] == 'eng':
-                        raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg)
-                        result = _clean_nick(raw_e) or ke_clean
-                    else:
-                        raw_k = pytesseract.image_to_string(padded, lang='kor', config=kor_cfg)
-                        rk_clean = _clean_nick(raw_k)
-                        if rk_clean and _count_kor(rk_clean) >= ke_kor_cnt:
-                            result = rk_clean
-                else:
-                    parts = []
-                    for sp in spans:
-                        sub = cv2.copyMakeBorder(
-                            inv[:, sp['x0']:sp['x1']], 20, 20, 20, 20,
-                            cv2.BORDER_CONSTANT, value=255,
-                        )
-                        if sp['kind'] == 'kor':
-                            t = _clean_nick(pytesseract.image_to_string(sub, lang='kor', config=kor_cfg))
-                        else:
-                            t = _clean_nick(pytesseract.image_to_string(sub, lang='eng', config=eng_cfg))
-                        if not t:
-                            t = _clean_nick(pytesseract.image_to_string(sub, lang='kor+eng', config=ke_cfg))
-                        parts.append(t)
-                    hybrid = _clean_nick(''.join(parts))
-                    # 안전장치: 분리 과정에서 한글 음절이 깨져 한글 개수가 줄어들면 원본 kor+eng 결과 유지
-                    if hybrid and _count_kor(hybrid) >= ke_kor_cnt:
-                        result = hybrid
-
+        result = _ocr_hybrid_nickname(inv, runs, _is_ascii_band, wide_w=44, merge_max_w=64, merge_gap=10)
         if not result or len(result) > 30:
             return None
-
         return result
     except Exception as e:
         if config.DEBUG_MODE:
@@ -215,7 +211,7 @@ def read_opp_nickname(region=None):
 
 
 def read_opp_match_nickname(region=None):
-    """매칭 '팀 정보' 화면 우측 상대 닉네임(1차 인식)을 읽습니다.
+    """매칭 '팀 정보' 화면 우측 상대 닉네임(1차 인식)을 kor/eng 혼합 스팬 분리 OCR로 읽습니다.
 
     실패 시 None을 반환해 기존 인게임 상단 스코어보드 OCR이 폴백으로 동작하도록 합니다.
     """
@@ -226,26 +222,41 @@ def read_opp_match_nickname(region=None):
         up = cv2.resize(arr, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
         _, bw = cv2.threshold(up, 160, 255, cv2.THRESH_BINARY)
         inv = 255 - bw
-        padded = cv2.copyMakeBorder(inv, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
 
-        def _clean(s):
-            s = re.sub(r'\s+', '', (s or '').strip())
-            return re.sub(r'[^가-힣ㄱ-ㅎㅏ-ㅣa-zA-Z0-9]', '', s)
+        ink = (inv == 0).astype(np.uint8)
+        col_sum = ink.sum(axis=0)
+        raw_runs = []
+        in_run = False
+        start = 0
+        for i, v in enumerate(col_sum):
+            if v > 0 and not in_run:
+                start = i
+                in_run = True
+            elif v == 0 and in_run:
+                raw_runs.append((start, i))
+                in_run = False
+        if in_run:
+            raw_runs.append((start, len(col_sum)))
 
-        raw_ke = pytesseract.image_to_string(padded, lang='kor+eng', config='--psm 7 --oem 3 -c preserve_interword_spaces=0').strip()
-        cleaned = _clean(raw_ke)
-        # 한글이 전혀 없으면 순수 영문/숫자 전용으로 1회 재판독 ('CitvOfMatch' 등 오인식 방지)
-        if cleaned and not re.search(r'[가-힣ㄱ-ㅎㅏ-ㅣ]', cleaned):
-            eng_cfg = (
-                '--psm 7 --oem 3 -c preserve_interword_spaces=0 '
-                '-c tessedit_char_whitelist=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'
-            )
-            raw_e = pytesseract.image_to_string(padded, lang='eng', config=eng_cfg).strip()
-            cleaned = _clean(raw_e) or cleaned
+        runs = []
+        for a, b in raw_runs:
+            if (b - a) < 3 or int(ink[:, a:b].sum()) < 15:
+                continue
+            ys = np.where(ink[:, a:b].sum(axis=1) > 0)[0]
+            runs.append({
+                'x0': a, 'x1': b, 'w': b - a,
+                'y0': int(ys[0]), 'y1': int(ys[-1]),
+                'h': int(ys[-1] - ys[0] + 1),
+            })
 
-        if not cleaned or len(cleaned) > 30:
+        # '팀 정보' 3배 확대(높이 55px) 실측 영문/숫자 기준선: 일반 영문 y1≈122, h<=76 / descender(y,g,j,p,q) y1>=134, y0>=65
+        def _is_ascii_band_team(r):
+            return ((118 <= r['y1'] <= 123) and (r['h'] <= 76)) or (r['y1'] >= 134 and r['y0'] >= 65)
+
+        result = _ocr_hybrid_nickname(inv, runs, _is_ascii_band_team, wide_w=55, merge_max_w=80, merge_gap=16)
+        if not result or len(result) > 30:
             return None
-        return cleaned
+        return result
     except Exception:
         return None
 
