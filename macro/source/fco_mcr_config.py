@@ -30,6 +30,7 @@ IMG_GK_SWAP = "images/gk_swap.png"
 IMG_GK_OK = "images/gk_ok.png"
 IMG_SCORER_ANCHOR = "images/scorer_anchor.png"
 IMG_UNRANKED = "images/unranked.png"
+IMG_TEAM_INFO = "images/match_team_info.png"
 
 # [내 팀 득점자 백그라운드 OCR 설정 - 무거울 경우 False로 끄기만 하면 완전 비활성화]
 SCORER_OCR_ENABLED = True
@@ -50,6 +51,8 @@ OPP_SCORE_AREA = (970, 110, 141, 130)
 
 RANK_AREA = (765, 370, 213, 91)
 REGION_RANK_UNRANKED = (765, 370, 225, 91) # '순위권 이탈' 템플릿/OCR 영역 (20261231/순위권이탈.png 실측)
+REGION_TEAM_INFO = (700, 205, 275, 70)      # 매칭 '팀 정보' 탭 앵커 (20261231/점수.png 실측)
+OPP_MATCH_POINT_AREA = (1026, 608, 155, 42) # 매칭 화면 우측 상대 점수 (1189점 y=615~640 실측, 티어 아이콘 y=656 분리)
 PK_MY_SCORE_AREA = (830, 230, 65, 40)
 PK_OPP_SCORE_AREA = (1020, 230, 65, 40)
 
@@ -86,7 +89,7 @@ SEARCH_FHD4 = (1440, 979, 265, 98) # 진행 (요구사항4 실측 기반 하단 
 SEARCH_FHD5 = (642, 626, 290, 126) # 선택완료
 SEARCH_FHD6 = (1422, 972, 243, 84) # 다음
 SEARCH_FHD7 = () # 확인 ------------- 일단 제외
-SEARCH_FHD8 = () #준비완료
+SEARCH_FHD8 = (1268, 987, 234, 87) # 준비완료 (20261231/준비완료.png 실측 기반)
 SEARCH_FHD9 = (1440, 979, 265, 98) # 확인 → (확인1.png 실측 기반, fhd7 중복 제거)
 SEARCH_FHDESC = (1516, 970, 112, 94)   # 여유 마진 확대 (±37 / ±28px)
 SEARCH_FHDESC2 = (1516, 970, 112, 94)  # 여유 마진 확대 (±39 / ±35px)
@@ -97,7 +100,7 @@ SEARCH_FHSKIP = (1396, 995, 112, 85)   # 여유 마진 확대 (±35 / ±30px)
 SIMPLE_ACTION_REGIONS = {
     'fhd4': SEARCH_FHD4,
     'fhd5': SEARCH_FHD5,
-    'fhd8': None,
+    'fhd8': SEARCH_FHD8,
     'fhd9': SEARCH_FHD9,
     'fhds': SEARCH_FHS,
     'fhdskip': SEARCH_FHSKIP,
@@ -146,6 +149,10 @@ class MacroState:
         self.live_match_time = None
         self.opp_nickname = None
         self.opp_nickname_checked = False
+        self.opp_point = None
+        self.opp_point_checked = False
+        self.opp_point_attempts = 0
+        self.last_opp_point_try_ts = 0.0
         self.active_tactic_key = None
         self.pending_tactic = None
         self.tactics_a_fired = False

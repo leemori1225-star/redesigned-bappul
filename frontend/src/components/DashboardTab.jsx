@@ -131,7 +131,12 @@ export default function DashboardTab({ data }) {
               <div className="score-pill opp">
                 {live?.liveOppScore !== null && live?.liveOppScore !== undefined ? live.liveOppScore : '-'}
               </div>
-              <div className="team-name opp">{live?.oppNickname || '상대 대기'}</div>
+              <div className="team-opp-wrap">
+                <div className="team-name opp">{live?.oppNickname || '상대 대기'}</div>
+                {live?.oppPoint !== null && live?.oppPoint !== undefined && (
+                  <div className="team-opp-point">{formatNumber(live.oppPoint)}점</div>
+                )}
+              </div>
               <div className="match-clock">{live?.matchTimeText || '시간 OCR 대기'}</div>
             </div>
 

@@ -1,6 +1,6 @@
 import pyautogui, pydirectinput, time, random, requests, subprocess, cv2, psutil, pytesseract, traceback
 from datetime import datetime
-from fco_mcr_score import get_live_score, is_check_score, read_match_time, read_opp_nickname, recognize_score, capture_unrecognized_images
+from fco_mcr_score import get_live_score, is_check_score, read_match_time, read_opp_match_point, read_opp_nickname, recognize_score, capture_unrecognized_images
 from fco_mcr_common import find_image, capture_gray_frame, find_image_in_frame
 import fco_mcr_config as config
 import fco_mcr_api as api
@@ -580,8 +580,9 @@ def _match_simple_group(frame, names, confidence, use_fallback=False):
     for img in names:
         path = f"images/{img}.png"
         region = config.SIMPLE_ACTION_REGIONS.get(img)
-        if find_image_in_frame(frame, path, confidence=confidence, region=region):
-            return img
+        box = find_image_in_frame(frame, path, confidence=confidence, region=region)
+        if box:
+            return img, box
     if use_fallback:
         for img in names:
             region = config.SIMPLE_ACTION_REGIONS.get(img)
@@ -591,8 +592,8 @@ def _match_simple_group(frame, names, confidence, use_fallback=False):
             box = find_image_in_frame(frame, path, confidence=confidence, region=None)
             if box:
                 log_debug(f"[REGION MISS] {img} -> {box} (전체 화면 안전망 감지)")
-                return img
-    return None
+                return img, box
+    return None, None
 
 def _queue_tactic_change(key, reason, label_desc):
     """전술 변경 요청을 대기열에 등록합니다 (동일 전술 키 중복 입력 방지 + 멱등 2회 전송)."""
@@ -717,23 +718,54 @@ def process_simple_actions(status_var):
         if use_fallback:
             config.state.last_simple_fallback_ts = now_ts
 
+        # 매칭 '팀 정보' 화면에서 상대 점수 1회 OCR (파란 픽셀이 실제로 뜬 뒤에만 OCR 실행)
+        if (
+            not config.state.opp_point_checked
+            and config.state.opp_point_attempts < 5
+            and (now_ts - config.state.last_opp_point_try_ts) >= 0.5
+            and find_image_in_frame(frame, config.IMG_TEAM_INFO, 0.80, region=config.REGION_TEAM_INFO)
+        ):
+            opp_pt = read_opp_match_point()
+            config.state.last_opp_point_try_ts = now_ts
+            if opp_pt is False:
+                # 아직 상대 점수 파란 글씨가 안 뜬 대기 상태 -> 시도 횟수 차감 없이 대기
+                pass
+            elif opp_pt is not None:
+                config.state.opp_point = opp_pt
+                config.state.opp_point_checked = True
+                log_debug(f"상대 점수 인식: {opp_pt}점")
+                api.report_live_status(
+                    running=config.state.is_active,
+                    status_text="● 매칭 완료 - 경기 준비 중",
+                    opp_point=opp_pt,
+                    force=True,
+                )
+            else:
+                # 파란 글씨는 보였으나 OCR 실패 -> 최대 5회 재시도
+                config.state.opp_point_attempts += 1
+
         # 내 팀 득점자 앵커 체크 (백그라운드 OCR + 전술 변경 타이밍 동기화 소스)
         scorers.check_and_queue_scorers(frame, my_score=config.state.live_my_score)
         
-        # 키 입력 체크 (루프당 캡처 1회 + region 슬라이싱, fhd2/fhd7 제거)
-        if _match_simple_group(frame, ('fhd4', 'fhd5', 'fhd8', 'fhd9'), 0.7, use_fallback):
+        # 키/클릭 체크 (진행/선택완료/준비완료/확인 -> 버튼 중심 마우스 클릭, S/SKIP/ESC -> 키 입력)
+        click_name, click_box = _match_simple_group(frame, ('fhd4', 'fhd5', 'fhd8', 'fhd9'), 0.7, use_fallback)
+        s_name, _ = (None, None) if click_box else _match_simple_group(frame, ('fhds', 'fhdskip'), 0.7, use_fallback)
+        esc_name, _ = (None, None) if (click_box or s_name) else _match_simple_group(frame, ('fhdesc', 'fhdesc2'), 0.85, use_fallback)
+
+        if click_box:
             config.state.last_simple_action_hit = now_ts
             config.state.last_skip_key_ts = now_ts
-            status_var.set("● 스페이스바 이미지 인식")
-            pydirectinput.press('space')
+            cx, cy = pyautogui.center(click_box)
+            status_var.set(f"● 버튼 클릭 ({click_name})")
+            pyautogui.click(cx, cy)
             time.sleep(random.uniform(*config.DELAY_SHORT))
-        elif _match_simple_group(frame, ('fhds', 'fhdskip'), 0.7, use_fallback):
+        elif s_name:
             config.state.last_simple_action_hit = now_ts
             config.state.last_skip_key_ts = now_ts
             status_var.set("● S 이미지 인식")
             pydirectinput.press('s')
             time.sleep(random.uniform(*config.DELAY_MIDDLE))
-        elif _match_simple_group(frame, ('fhdesc', 'fhdesc2'), 0.85, use_fallback):
+        elif esc_name:
             config.state.last_simple_action_hit = now_ts
             config.state.last_skip_key_ts = now_ts
             status_var.set("● ESC 이미지 인식")
@@ -775,6 +807,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 live_opp_score=config.state.live_opp_score,
                 match_time_text=config.state.live_match_time,
                 opp_nickname=config.state.opp_nickname,
+                opp_point=config.state.opp_point,
                 live_my_scorers=scorers.get_my_scorers(max_count=config.state.live_my_score) if config.state.live_my_score else None,
                 force=False,
             )
@@ -797,12 +830,16 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 config.state.last_simple_action_hit = time.time()
                 scorers.reset_scorers()
                 config.state.reset_match_runtime_state()
-                if config.state.live_my_score is not None or config.state.live_opp_score is not None or config.state.live_match_time is not None or config.state.opp_nickname is not None:
+                if config.state.live_my_score is not None or config.state.live_opp_score is not None or config.state.live_match_time is not None or config.state.opp_nickname is not None or config.state.opp_point is not None:
                     config.state.live_my_score = None
                     config.state.live_opp_score = None
                     config.state.live_match_time = None
                     config.state.opp_nickname = None
                     config.state.opp_nickname_checked = False
+                    config.state.opp_point = None
+                    config.state.opp_point_checked = False
+                    config.state.opp_point_attempts = 0
+                    config.state.last_opp_point_try_ts = 0.0
                     api.report_live_status(
                         running=config.state.is_active,
                         status_text="● 로비 대기",
@@ -888,6 +925,7 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                             current_point=config.state.current_point,
                             current_rank=config.state.current_rank,
                             opp_nickname=config.state.opp_nickname,
+                            opp_point=config.state.opp_point,
                             live_my_score=my_live,
                             live_opp_score=opp_live,
                             match_time_text=config.state.live_match_time,
@@ -945,6 +983,10 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                 scorers.reset_scorers()
                 config.state.opp_nickname = None
                 config.state.opp_nickname_checked = False
+                config.state.opp_point = None
+                config.state.opp_point_checked = False
+                config.state.opp_point_attempts = 0
+                config.state.last_opp_point_try_ts = 0.0
                 continue # 결과 기록 후 루프 처음으로
 
             # 5. 기타 단순 액션 처리 (버튼 클릭 + 동기화된 전술 변경)

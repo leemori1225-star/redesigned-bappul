@@ -32,6 +32,9 @@ public class PlayerLiveStatus {
     @Column(name = "opp_nickname", length = 60)
     private String oppNickname;
 
+    @Column(name = "opp_point")
+    private Integer oppPoint;
+
     @Column(name = "live_my_score")
     private Integer liveMyScore;
 
@@ -79,6 +82,8 @@ public class PlayerLiveStatus {
     public void setPromotionPointsLeft(Integer promotionPointsLeft) { this.promotionPointsLeft = promotionPointsLeft; }
     public String getOppNickname() { return oppNickname; }
     public void setOppNickname(String oppNickname) { this.oppNickname = oppNickname; }
+    public Integer getOppPoint() { return oppPoint; }
+    public void setOppPoint(Integer oppPoint) { this.oppPoint = oppPoint; }
     public Integer getLiveMyScore() { return liveMyScore; }
     public void setLiveMyScore(Integer liveMyScore) { this.liveMyScore = liveMyScore; }
     public Integer getLiveOppScore() { return liveOppScore; }

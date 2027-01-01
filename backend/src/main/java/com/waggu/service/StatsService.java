@@ -165,6 +165,7 @@ public class StatsService {
         }
         if (Boolean.TRUE.equals(req.clearLiveMatch())) {
             live.setOppNickname(null);
+            live.setOppPoint(null);
             live.setLiveMyScore(null);
             live.setLiveOppScore(null);
             live.setMatchTimeText("시간 OCR 대기");
@@ -172,6 +173,7 @@ public class StatsService {
             live.setLiveOppScorersJson("[]");
         }
         if (req.oppNickname() != null) live.setOppNickname(trimOrNull(req.oppNickname()));
+        if (req.oppPoint() != null) live.setOppPoint(req.oppPoint());
         if (req.liveMyScore() != null) live.setLiveMyScore(req.liveMyScore());
         if (req.liveOppScore() != null) live.setLiveOppScore(req.liveOppScore());
         if (req.matchTimeText() != null) live.setMatchTimeText(req.matchTimeText().trim());
@@ -656,6 +658,7 @@ public class StatsService {
                 l.getCurrentRank(),
                 l.getPromotionPointsLeft(),
                 l.getOppNickname(),
+                l.getOppPoint(),
                 l.getLiveMyScore(),
                 l.getLiveOppScore(),
                 l.getMatchTimeText(),

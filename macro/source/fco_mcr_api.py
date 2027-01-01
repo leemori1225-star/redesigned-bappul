@@ -154,6 +154,7 @@ def report_live_status(
     clear_rank_and_point=False,
     clear_rank=False,
     opp_nickname=None,
+    opp_point=None,
     live_my_score=None,
     live_opp_score=None,
     match_time_text=None,
@@ -191,6 +192,8 @@ def report_live_status(
         payload["clearLiveMatch"] = True
     if opp_nickname is not None:
         payload["oppNickname"] = opp_nickname
+    if opp_point is not None:
+        payload["oppPoint"] = int(opp_point)
     if live_my_score is not None:
         payload["liveMyScore"] = int(live_my_score)
     if live_opp_score is not None:

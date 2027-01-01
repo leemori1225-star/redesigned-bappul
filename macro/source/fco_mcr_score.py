@@ -214,6 +214,38 @@ def read_opp_nickname(region=None):
         return None
 
 
+def read_opp_match_point(region=None, min_blue_px=150):
+    """매칭 '팀 정보' 화면 우측 상대 점수(예: '1189점')를 파란색 픽셀 확인 후 OCR로 읽습니다.
+
+    반환: int(유효 점수) 또는 None (아직 상대 점수 미노출 / 인식 실패).
+    """
+    try:
+        pytesseract.pytesseract.tesseract_cmd = config.TESSERACT_PATH
+        target_region = region or config.OPP_MATCH_POINT_AREA
+        img_rgb = np.array(pyautogui.screenshot(region=target_region))
+        r = img_rgb[:, :, 0].astype(np.int16)
+        g = img_rgb[:, :, 1].astype(np.int16)
+        b = img_rgb[:, :, 2].astype(np.int16)
+        mask = ((b - r) > 60) & (b > 130) & (g > 70)
+        if int(mask.sum()) < min_blue_px:
+            return False  # 아직 상대 점수 미노출 (재시도 횟수 미차감)
+
+        bw = np.where(mask, 0, 255).astype(np.uint8)
+        up = cv2.resize(bw, None, fx=3.0, fy=3.0, interpolation=cv2.INTER_CUBIC)
+        up = cv2.copyMakeBorder(up, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+        raw = pytesseract.image_to_string(up, lang='kor', config='--psm 7 --oem 3').strip()
+        compact = re.sub(r'\s+', '', raw)
+        m = re.search(r'(\d{1,5})점', compact)
+        if not m:
+            return None
+        val = int(m.group(1))
+        if 1 <= val <= 10000:
+            return val
+        return None
+    except Exception:
+        return None
+
+
 def read_match_time(region=None):
     """인게임 경기 시간 영역을 OCR로 읽어 '45:12' 같은 문자열을 반환합니다."""
     try:
