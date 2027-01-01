@@ -20,9 +20,9 @@ def get_live_score():
             # 인게임 이미지를 못 찾으면 조용히 넘어감 (로그 도배 방지)
             return None
 
-        # 2. 내 점수와 상대 점수를 이미지 매칭으로 판독
-        my_score_str = recognize_score(config.IN_MY_SCORE_AREA, start_num=0, end_num=4, mode='livescore')
-        opp_score_str = recognize_score(config.IN_OPP_SCORE_AREA, start_num=0, end_num=4, mode='livescore')
+        # 2. 내 점수와 상대 점수를 이미지 매칭으로 판독 (5골+ 인식 누락 방지를 위해 end_num=6, 없는 6.png는 자동 스킵)
+        my_score_str = recognize_score(config.IN_MY_SCORE_AREA, start_num=0, end_num=6, mode='livescore')
+        opp_score_str = recognize_score(config.IN_OPP_SCORE_AREA, start_num=0, end_num=6, mode='livescore')
 
         # 둘 중 하나라도 인식을 못했다면 None 반환
         if not my_score_str or not opp_score_str:

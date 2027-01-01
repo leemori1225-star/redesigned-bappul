@@ -402,6 +402,8 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
 
             # 서버 DB 저장 (비동기 큐 전송) - 백그라운드 OCR 처리 중이면 최대 4초만 대기
             scorers.wait_until_idle(timeout=4.0)
+            final_my_scorers = scorers.get_my_scorers(max_count=int(my_s))
+            scorers.log_match_summary(int(my_s), int(opp_s), len(final_my_scorers))
             is_champ_tier = "챔피언스" in (current_tier or "")
             api.report_match_result(
                 result_char=res_char,
@@ -412,7 +414,7 @@ def process_match_finish(labels, status_var, auto_exit_vars, push_settings, push
                 rank_after=config.state.current_rank if (is_champ_tier and not config.state.is_unranked) else None,
                 promotion_points_left=None if is_champ_tier else config.state.promotion_points_left,
                 opponent_nickname=config.state.opp_nickname,
-                my_scorers=scorers.get_my_scorers(max_count=int(my_s)),
+                my_scorers=final_my_scorers,
                 earned_fc=match_fc,
                 is_pk=is_pk,
                 pk_my_score=pk_my_val,
@@ -765,7 +767,7 @@ def process_simple_actions(status_var):
             cx, cy = pyautogui.center(click_box)
             status_var.set(f"● 버튼 클릭 ({click_name})")
             pyautogui.click(cx, cy)
-            time.sleep(random.uniform(*config.DELAY_SHORT))
+            time.sleep(0.08 if scorers.is_in_early_burst() else random.uniform(*config.DELAY_SHORT))
         elif s_name:
             config.state.last_simple_action_hit = now_ts
             config.state.last_skip_key_ts = now_ts
@@ -777,7 +779,7 @@ def process_simple_actions(status_var):
             config.state.last_skip_key_ts = now_ts
             status_var.set("● ESC 이미지 인식")
             pydirectinput.press('esc')
-            time.sleep(random.uniform(*config.DELAY_SHORT))
+            time.sleep(0.08 if scorers.is_in_early_burst() else random.uniform(*config.DELAY_SHORT))
 
         # 스킵 키 elif 체인과 분리해 전술 변경 우선순위 기아 방지
         _process_pending_tactic(status_var)
@@ -873,9 +875,10 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
                     time.sleep(0.3)
                     continue
 
-            # 3. 인게임 실시간 스코어 및 경기 시간 판독 (웹 LIVE 전송 + 전술 변경 감지)
+            # 3. 인게임 실시간 스코어 및 경기 시간 판독 (리플레이 직후 초반 2.8s 집중 감시 중에는 유예해 1.2s 보드 창 확보)
             now_ts = time.time()
-            if (now_ts - last_live_score_check) >= 2.0:
+            early_burst = scorers.is_in_early_burst()
+            if (not early_burst) and (now_ts - last_live_score_check) >= 2.0:
                 last_live_score_check = now_ts
                 live_scores = get_live_score()
                 if live_scores is not None:
@@ -1004,4 +1007,4 @@ def macro_logic(labels, status_var, auto_exit_vars, push_settings, push_active):
             log_error("Main Loop Exception", e)
             print(traceback.format_exc())
 
-        time.sleep(random.uniform(*config.DELAY_SHORT))
+        time.sleep(0.08 if scorers.is_in_early_burst() else random.uniform(*config.DELAY_SHORT))

@@ -6,9 +6,11 @@
 """
 
 import difflib
+import os
 import re
 import threading
 import time
+from datetime import datetime
 from queue import Empty, Full, Queue
 
 import cv2
@@ -20,7 +22,7 @@ import fco_mcr_config as config
 from fco_mcr_common import find_image_in_frame
 
 _lock = threading.Lock()
-_ocr_queue = Queue(maxsize=2)
+_ocr_queue = Queue(maxsize=4)
 _idle_event = threading.Event()
 _idle_event.set()
 _worker_started = False
@@ -46,10 +48,109 @@ _goal_watch_until = 0.0
 _burst_captures = 0
 _BURST_DURATION_SEC = 8.0
 _GOAL_BURST_DURATION_SEC = 12.0
-_BURST_REQUEUE_SEC = 0.45
-_MAX_BURST_CAPTURES = 5
+_BURST_REQUEUE_SEC = 0.25
+_MAX_BURST_CAPTURES = 8
+_EARLY_BURST_DEFER_SEC = 2.8
 _MIN_ROW1_BRIGHT_PX = 20
 _ANCHOR_CONFIDENCE = 0.70
+
+# 경량 진단 카운터 (윈도우 단위 + 경기 누적 단위, 추가 캡처 없음)
+def _new_diag():
+    return {
+        "open": False,
+        "goal_triggered": False,
+        "started_at": 0.0,
+        "goals_before": 0,
+        "ticks": 0,
+        "anchor_miss": 0,
+        "max_anchor": 0.0,
+        "board_miss": 0,
+        "best_board": (0.0, 0.0, 0.0),
+        "px_miss": 0,
+        "max_px": 0,
+        "q": 0,
+        "full": 0,
+        "ocr_empty": 0,
+        "my_score": None,
+    }
+
+_win_diag = _new_diag()
+_match_diag = _new_diag()
+_match_diag_windows = 0
+
+
+def _write_diag_log(line):
+    """콘솔 스크롤 유실 대비: 누락/요약 1줄 로그만 logs/scorer_diag_YYYYMMDD.log에도 저장합니다."""
+    print(line)
+    try:
+        log_dir = os.path.join(config.BASE_DIR, "logs")
+        os.makedirs(log_dir, exist_ok=True)
+        now = datetime.now()
+        log_path = os.path.join(log_dir, f"scorer_diag_{now.strftime('%Y%m%d')}.log")
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"[{now.strftime('%Y-%m-%d %H:%M:%S')}] {line}\n")
+    except Exception:
+        pass
+
+
+def _update_best_board(diag, wr, ld, rd):
+    cur = diag["best_board"]
+    if (wr + ld + rd) > (cur[0] + cur[1] + cur[2]):
+        diag["best_board"] = (float(wr), float(ld), float(rd))
+
+
+def _flush_window_diag(reason="expire"):
+    """감시 창 종료 시 목표 득점이 추가되지 않았으면 원인 1줄을 콘솔+파일에 남깁니다."""
+    global _match_diag_windows
+    with _lock:
+        if not _win_diag["open"]:
+            return
+        d = dict(_win_diag)
+        _win_diag.update(_new_diag())
+        _match_diag_windows += 1
+        goals_now = len(_accumulated)
+
+    if goals_now > d["goals_before"]:
+        return
+    ms = d["my_score"]
+    # 실제 득점 상황(goal_triggered) 또는 보드/큐잉/OCR 시도가 있었던 창에서 누락된 경우만 출력 (0:0 노이즈 방지)
+    should_log = (
+        (ms is not None and ms > 0 and d["goal_triggered"])
+        or (ms is not None and ms > goals_now and (d["board_miss"] > 0 or d["q"] > 0 or d["full"] > 0 or d["px_miss"] > 0))
+    )
+    if not should_log:
+        return
+
+    wr, ld, rd = d["best_board"]
+    dur = max(0.0, time.time() - d["started_at"]) if d["started_at"] > 0 else 0.0
+    line = (
+        f"[SCORER MISS] end={reason} dur={dur:.1f}s ticks={d['ticks']} my_score={ms} got={goals_now} | "
+        f"anchor_miss={d['anchor_miss']}(max={d['max_anchor']:.2f}) | "
+        f"board_miss={d['board_miss']}(best wr={wr:.2f},ld={ld:.2f},rd={rd:.2f}) | "
+        f"px_miss={d['px_miss']}(max={d['max_px']}) | "
+        f"q={d['q']} full={d['full']} ocr_empty={d['ocr_empty']}"
+    )
+    _write_diag_log(line)
+
+
+def log_match_summary(my_score, opp_score, captured_count):
+    """경기 종료 시 실제 득점보다 적게 인식된 경우에만 1줄 요약을 콘솔+파일에 남깁니다."""
+    if my_score is None or my_score <= 0 or captured_count >= my_score:
+        return
+    _flush_window_diag("finish")
+    with _lock:
+        d = dict(_match_diag)
+        wins = _match_diag_windows
+    wr, ld, rd = d["best_board"]
+    line = (
+        f"[SCORER SUMMARY] {my_score}:{opp_score} got={captured_count}/{my_score} | "
+        f"wins={wins} ticks={d['ticks']} | "
+        f"anchor_miss={d['anchor_miss']}(max={d['max_anchor']:.2f}) "
+        f"board_miss={d['board_miss']}(best wr={wr:.2f},ld={ld:.2f},rd={rd:.2f}) "
+        f"px_miss={d['px_miss']}(max={d['max_px']}) | "
+        f"q={d['q']} full={d['full']} ocr_empty={d['ocr_empty']}"
+    )
+    _write_diag_log(line)
 
 
 def _ensure_worker():
@@ -373,8 +474,12 @@ def _worker_loop():
                 _merge_scorers(entries)
                 if config.DEBUG_MODE:
                     print(f"[SCORER] 인식 완료: {_accumulated}")
-            elif config.DEBUG_MODE:
-                print("[SCORER] 유효 득점자 없음 (스킵)")
+            else:
+                with _lock:
+                    _win_diag["ocr_empty"] += 1
+                    _match_diag["ocr_empty"] += 1
+                if config.DEBUG_MODE:
+                    print("[SCORER] 유효 득점자 없음 (스킵)")
         except Exception as e:
             if config.DEBUG_MODE:
                 print(f"[SCORER OCR 오류]: {e}")
@@ -396,9 +501,22 @@ def get_anchor_state():
         return _prev_anchor_visible, _last_anchor_edge_ts
 
 
+def is_in_early_burst(window_sec=None):
+    """리플레이 종료 직후 스코어보드 노출 초반(기본 2.8s)인지 반환 (비긴급 루프 작업 유예용)."""
+    if not getattr(config, "SCORER_OCR_ENABLED", False):
+        return False
+    dur = _EARLY_BURST_DEFER_SEC if window_sec is None else float(window_sec)
+    with _lock:
+        if not _prev_anchor_visible or _last_anchor_edge_ts <= 0.0:
+            return False
+        if _burst_captures >= _MAX_BURST_CAPTURES:
+            return False
+        return (time.time() - _last_anchor_edge_ts) < dur
+
+
 def reset_scorers():
     """로비 진입 또는 경기 종료 시 누적 득점자 상태를 초기화하고 my_players를 다시 읽습니다."""
-    global _last_queued_ts, _prev_anchor_visible, _last_anchor_edge_ts, _burst_until, _goal_watch_until, _burst_captures
+    global _last_queued_ts, _prev_anchor_visible, _last_anchor_edge_ts, _burst_until, _goal_watch_until, _burst_captures, _match_diag_windows
     with _lock:
         _accumulated.clear()
         _seen_keys.clear()
@@ -409,6 +527,9 @@ def reset_scorers():
         _burst_until = 0.0
         _goal_watch_until = 0.0
         _burst_captures = 0
+        _win_diag.update(_new_diag())
+        _match_diag.update(_new_diag())
+        _match_diag_windows = 0
     _reload_my_players()
     while True:
         try:
@@ -502,6 +623,12 @@ def notify_goal_scored(duration_sec=None):
         _goal_watch_until = max(_goal_watch_until, now + dur)
         _burst_captures = 0
         _last_queued_ts = 0.0
+        if not _win_diag["open"]:
+            _win_diag.update(_new_diag())
+            _win_diag["open"] = True
+            _win_diag["started_at"] = now
+            _win_diag["goals_before"] = len(_accumulated)
+        _win_diag["goal_triggered"] = True
     if config.DEBUG_MODE:
         print(f"[SCORER] 득점 감지 보조 창 활성화 ({int(dur)}s)")
 
@@ -533,6 +660,14 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
         anchor_visible = score_val >= _ANCHOR_CONFIDENCE
         if not anchor_visible:
             # 리플레이·세레머니·하프타임 등으로 전술바 앵커가 사라짐 -> 다음 등장을 새 전환으로 감지
+            with _lock:
+                if _win_diag["open"] or now <= _goal_watch_until:
+                    _win_diag["anchor_miss"] += 1
+                    _win_diag["max_anchor"] = max(_win_diag["max_anchor"], score_val)
+                    _match_diag["anchor_miss"] += 1
+                    _match_diag["max_anchor"] = max(_match_diag["max_anchor"], score_val)
+                    if my_score is not None:
+                        _win_diag["my_score"] = my_score
             _prev_anchor_visible = False
             _burst_until = 0.0
             _burst_captures = 0
@@ -543,14 +678,29 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
             with _lock:
                 _prev_anchor_visible = True
                 _last_anchor_edge_ts = now
+                if not _win_diag["open"]:
+                    _win_diag.update(_new_diag())
+                    _win_diag["open"] = True
+                    _win_diag["started_at"] = now
+                    _win_diag["goals_before"] = len(_accumulated)
+                if my_score is not None:
+                    _win_diag["my_score"] = my_score
             _burst_until = now + _BURST_DURATION_SEC
             _burst_captures = 0
             _last_queued_ts = 0.0
 
-        # 집중 캡처 창 밖이거나 최대 횟수에 도달한 일반 인게임 중에는 즉시 스킵
+        # 집중 캡처 창 밖이거나 최대 횟수에 도달한 일반 인게임 중에는 즉시 스킵 (열려 있던 창 진단 출력)
         active_until = max(_burst_until, _goal_watch_until)
         if now > active_until or _burst_captures >= _MAX_BURST_CAPTURES:
+            if _win_diag["open"]:
+                _flush_window_diag("cap" if _burst_captures >= _MAX_BURST_CAPTURES else "expire")
             return False
+
+        with _lock:
+            _win_diag["ticks"] += 1
+            _match_diag["ticks"] += 1
+            if my_score is not None:
+                _win_diag["my_score"] = my_score
 
         if (now - _last_queued_ts) < _BURST_REQUEUE_SEC:
             return False
@@ -558,6 +708,11 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
         # 하단 스코어보드(흰 점수판 + 좌우 어두운 팀명 바) 미노출 시 일반 전환(0:0 킥오프 등) 스킵
         has_board, wr, ld, rd = _has_bottom_scoreboard(gray_frame)
         if not has_board:
+            with _lock:
+                _win_diag["board_miss"] += 1
+                _update_best_board(_win_diag, wr, ld, rd)
+                _match_diag["board_miss"] += 1
+                _update_best_board(_match_diag, wr, ld, rd)
             return False
 
         sx, sy, sw, sh = config.SCORER_LEFT_STRIP
@@ -567,6 +722,11 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
         nx1, nx2 = config.SCORER_NAME_X_REL
         row1_px = int((strip[base_y_bottom - 30:base_y_bottom, nx1:nx2] > 160).sum())
         if row1_px < _MIN_ROW1_BRIGHT_PX:
+            with _lock:
+                _win_diag["px_miss"] += 1
+                _win_diag["max_px"] = max(_win_diag["max_px"], row1_px)
+                _match_diag["px_miss"] += 1
+                _match_diag["max_px"] = max(_match_diag["max_px"], row1_px)
             if config.DEBUG_MODE and (now - _last_diag_ts) >= 15.0:
                 _last_diag_ts = now
                 print(f"[SCORER] 스코어보드 감지됨 / 득점자 줄 대기중(px={row1_px}, my_score={my_score})")
@@ -578,8 +738,14 @@ def check_and_queue_scorers(gray_frame=None, my_score=None):
         try:
             _ocr_queue.put_nowait(strip_copy)
         except Full:
+            with _lock:
+                _win_diag["full"] += 1
+                _match_diag["full"] += 1
             return False
 
+        with _lock:
+            _win_diag["q"] += 1
+            _match_diag["q"] += 1
         _last_queued_ts = now
         _burst_captures += 1
         if config.DEBUG_MODE:
